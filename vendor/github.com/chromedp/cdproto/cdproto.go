@@ -146,6 +146,7 @@ const (
 	CommandBluetoothEmulationAddDescriptor                           = bluetoothemulation.CommandAddDescriptor
 	CommandBluetoothEmulationRemoveDescriptor                        = bluetoothemulation.CommandRemoveDescriptor
 	CommandBluetoothEmulationSimulateGATTDisconnection               = bluetoothemulation.CommandSimulateGATTDisconnection
+	CommandBluetoothEmulationSimulateGATTMtuChange                   = bluetoothemulation.CommandSimulateGATTMtuChange
 	EventBluetoothEmulationGattOperationReceived                     = "BluetoothEmulation.gattOperationReceived"
 	EventBluetoothEmulationCharacteristicOperationReceived           = "BluetoothEmulation.characteristicOperationReceived"
 	EventBluetoothEmulationDescriptorOperationReceived               = "BluetoothEmulation.descriptorOperationReceived"
@@ -374,7 +375,6 @@ const (
 	CommandEmulationSetCPUThrottlingRate                             = emulation.CommandSetCPUThrottlingRate
 	CommandEmulationSetDefaultBackgroundColorOverride                = emulation.CommandSetDefaultBackgroundColorOverride
 	CommandEmulationSetSafeAreaInsetsOverride                        = emulation.CommandSetSafeAreaInsetsOverride
-	CommandEmulationSetVirtualKeyboardGeometryOverride               = emulation.CommandSetVirtualKeyboardGeometryOverride
 	CommandEmulationSetDeviceMetricsOverride                         = emulation.CommandSetDeviceMetricsOverride
 	CommandEmulationSetDevicePostureOverride                         = emulation.CommandSetDevicePostureOverride
 	CommandEmulationClearDevicePostureOverride                       = emulation.CommandClearDevicePostureOverride
@@ -1087,6 +1087,8 @@ func UnmarshalMessage(msg *Message, opts ...jsonv2.Options) (any, error) {
 		return emptyVal, nil
 	case CommandBluetoothEmulationSimulateGATTDisconnection:
 		return emptyVal, nil
+	case CommandBluetoothEmulationSimulateGATTMtuChange:
+		return emptyVal, nil
 	case EventBluetoothEmulationGattOperationReceived:
 		v = new(bluetoothemulation.EventGattOperationReceived)
 	case EventBluetoothEmulationCharacteristicOperationReceived:
@@ -1542,8 +1544,6 @@ func UnmarshalMessage(msg *Message, opts ...jsonv2.Options) (any, error) {
 	case CommandEmulationSetDefaultBackgroundColorOverride:
 		return emptyVal, nil
 	case CommandEmulationSetSafeAreaInsetsOverride:
-		return emptyVal, nil
-	case CommandEmulationSetVirtualKeyboardGeometryOverride:
 		return emptyVal, nil
 	case CommandEmulationSetDeviceMetricsOverride:
 		return emptyVal, nil
