@@ -1,8 +1,19 @@
-# About chromedp
+<div align="center">
+  <img src="https://raw.githubusercontent.com/chromedp/logo/main/chromedp.svg" alt="chromedp logo" height="120">
+</div>
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/chromedp/logo/main/chromedp.svg" alt="chromedp logo" width="160">
-</p>
+<div align="center">
+  <a href="https://chromedp.dev" title="Documentation">Documentation</a> |
+  <a href="#installing" title="Installing">Installing</a> |
+  <a href="#usage" title="Usage">Usage</a> |
+  <a href="#more-examples" title="Examples">Examples</a> |
+  <a href="#remote-browser" title="Remote browser">Remote browser</a> |
+  <a href="#frequently-asked-questions" title="FAQ">FAQ</a> |
+  <a href="https://github.com/chromedp/chromedp/releases" title="Releases">Releases</a> |
+  <a href="#contributing" title="Contributing">Contributing</a>
+</div>
+
+<br/>
 
 Package `chromedp` drives browsers that speak the
 [Chrome DevTools Protocol][devtools-protocol] from Go. It needs no external
@@ -224,9 +235,11 @@ defer cancel()
 title, err := chromedp.Run(ctx, chromedp.Title())
 ```
 
-A hosted service can need a header on the websocket request. Give the full
-address of the browser and the options `remote.NoModifyURL` and
-`remote.WithDialHTTPHeader`.
+With a bare address of the debugging port, such as `ws://127.0.0.1:9222/`,
+the allocator asks the port for the websocket address of the browser. A
+complete address, such as the address of a hosted service with a path or a
+query of its own, is used as it is. A hosted service can need a header on the
+websocket request. Set it with `remote.WithDialHTTPHeader`.
 
 ## Frequently Asked Questions
 
