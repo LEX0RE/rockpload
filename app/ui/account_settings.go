@@ -285,12 +285,19 @@ func (asp *AccountSettingsPopup) onDeleteAccountBtn() {
 
 	accountToDelete := allAccounts[asp.selectedIndex]
 	dialog.ShowConfirm("Delete", "Are you sure you want to delete the account '"+accountToDelete.AccountName()+"'?", func(confirmed bool) {
-		if confirmed {
+		if !confirmed {
+			return
+		}
+
+		runBusy(asp.btnDelete, "Deleting...", func() error {
+			accountToDelete.Player.Reset()
+			return nil
+		}, func(error) {
 			asp.accountManager.Delete(accountToDelete.Id())
 
 			asp.Reload()
 			asp.list.UnselectAll()
 			asp.list.Refresh()
-		}
+		})
 	}, asp.parentWindow)
 }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image/color"
 	"io"
 	"log/slog"
@@ -14,10 +15,10 @@ import (
 	"github.com/LEX0RE/rockpload/app/constant"
 	"github.com/LEX0RE/rockpload/app/manager"
 	"github.com/LEX0RE/rockpload/app/rlgame"
+	"github.com/LEX0RE/rockpload/app/rocket_network"
 	"github.com/LEX0RE/rockpload/app/tools"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
 	"github.com/LEX0RE/rockpload/app/upload"
-	"github.com/dank/rlapi"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -53,6 +54,7 @@ type GUI struct {
 	rlSupervisor   *manager.RLSupervisor
 
 	loginBox           *fyne.Container
+	connectingLabel    *widget.Label
 	retryConnectionBtn *widget.Button
 	playerBox          *fyne.Container
 
@@ -144,19 +146,21 @@ func (g *GUI) UpdateState() {
 		g.loginBox.Hide()
 		g.playerBox.Show()
 
-		if selectedAccount.Player.LastCheckOnline && g.appConfig.BehaviorConfig.NoUploadOnline.Get() {
+		if selectedAccount.Player.IsLastCheckOnline() && g.appConfig.BehaviorConfig.NoUploadOnline.Get() {
 			g.rlConnectedWarning.Show()
 		} else {
 			g.rlConnectedWarning.Hide()
 		}
 
-		if len(selectedAccount.Player.CachedMatchHistory) > 0 {
+		cachedMatches := selectedAccount.Player.CachedMatches()
+
+		if len(cachedMatches) > 0 {
 			g.matchHistoryData = []matchHistoryRow{}
 
 			cacheSet := upload.LoadActiveUploadedCaches(g.appConfig.StorageSettings.Get(), len(g.appConfig.AccountSettings.Get()))
 			knownPlaylists := g.appConfig.BehaviorConfig.KnownPlaylists.Get()
 
-			for _, match := range selectedAccount.Player.CachedMatchHistory {
+			for _, match := range cachedMatches {
 				matchLabel := "[" + match.MatchGUID[:2] + "..." + match.MatchGUID[len(match.MatchGUID)-2:] + "] "
 				matchLabel += config.PlaylistDisplayName(match.Playlist, knownPlaylists) + " • "
 
@@ -183,11 +187,18 @@ func (g *GUI) UpdateState() {
 			g.rlConnectedWarning.Hide()
 		}
 
-		if selectedAccount.Player.Auth.HasTokens() {
-			g.retryConnectionBtn.Enable()
+		state := selectedAccount.ConnectionState()
+
+		if state == rocket_network.AuthStateConnecting {
+			g.connectingLabel.SetText("Connecting to " + selectedAccount.AccountName() + "...")
+			g.connectingLabel.Show()
+		} else {
+			g.connectingLabel.Hide()
+		}
+
+		if state == rocket_network.AuthStateDisconnected && selectedAccount.Player.Auth.HasTokens() {
 			g.retryConnectionBtn.Show()
 		} else {
-			g.retryConnectionBtn.Disable()
 			g.retryConnectionBtn.Hide()
 		}
 
@@ -199,57 +210,81 @@ func (g *GUI) UpdateState() {
 func (g *GUI) createLoginUI() {
 	logger.FuncDebug()
 
+	g.connectingLabel = widget.NewLabelWithStyle("", fyne.TextAlignCenter, fyne.TextStyle{Italic: true})
+	g.connectingLabel.Hide()
+
 	// Auth with device code
 	deviceCodeEntry := widget.NewEntry()
 	deviceCodeEntry.Disable()
 	deviceCodeEntry.Hide()
 
-	var deviceCodeText *rlapi.DeviceAuthResponse
-	var err error
+	deviceUserCode := ""
 
 	copyBtn := widget.NewButtonWithIcon("", theme.ContentCopyIcon(), func() {
-		if deviceCodeText != nil && deviceCodeText.UserCode != "" {
-			g.Clipboard().SetContent(deviceCodeText.UserCode)
+		if deviceUserCode != "" {
+			g.Clipboard().SetContent(deviceUserCode)
 		}
 	})
 	copyBtn.Hide()
 
-	AuthWithDeviceCodeBtn := widget.NewButton("Temporary Authenticate", func() {
-		selectedAccount := g.accountManager.GetSelected()
-		deviceCodeText, err = selectedAccount.Player.Auth.GetDeviceCode()
-		if err != nil {
-			logger.Rlogger.Error("Failed to get device code:", slog.Any("err", err))
-			return
-		}
+	var AuthWithDeviceCodeBtn *widget.Button
+	AuthWithDeviceCodeBtn = widget.NewButton("Temporary Authenticate", func() {
+		auth := g.accountManager.GetSelected().Player.Auth
 
-		deviceCodeEntry.SetText("Copy this code to the browser that will open: " + deviceCodeText.UserCode)
-		deviceCodeEntry.Show()
-		copyBtn.Show()
-
-		go func() {
-			time.Sleep(waitBeforeOpenBrowser)
-			selectedAccount := g.accountManager.GetSelected()
-			selectedAccount.Player.Auth.OpenDeviceAuth()
-
-			if err = selectedAccount.Player.Auth.AuthenticateWithDeviceCode(); err != nil {
-				logger.Rlogger.Error("Authentication failed:", slog.Any("err", err))
+		runBusy(AuthWithDeviceCodeBtn, "Waiting for authorization...", func() error {
+			deviceAuth, err := auth.GetDeviceCode()
+			if err != nil {
+				return fmt.Errorf("failed to get a device code: %w", err)
 			}
-		}()
+
+			fyne.Do(func() {
+				deviceUserCode = deviceAuth.UserCode
+				deviceCodeEntry.SetText("Copy this code to the browser that will open: " + deviceAuth.UserCode)
+				deviceCodeEntry.Show()
+				copyBtn.Show()
+			})
+
+			time.Sleep(waitBeforeOpenBrowser)
+			auth.OpenDeviceAuth()
+
+			return auth.AuthenticateWithDeviceCode()
+		}, func(err error) {
+			deviceUserCode = ""
+			deviceCodeEntry.Hide()
+			copyBtn.Hide()
+
+			if err != nil {
+				logger.Rlogger.Error("Authentication failed:", slog.Any("err", err))
+				dialog.ShowError(fmt.Errorf("authentication failed: %w", err), g.window)
+			}
+		})
 	})
 	deviceAuthBorder := container.NewBorder(nil, nil, AuthWithDeviceCodeBtn, copyBtn, deviceCodeEntry)
 
 	// Auth with Auth Code
-	ConnectBtn := widget.NewButton("Connect", func() {
-		selectedAccount := g.accountManager.GetSelected()
-		if err := selectedAccount.Player.Auth.AuthenticateWithAuthCode(g.tokenEntry.Text); err != nil {
-			logger.Rlogger.Error("Authentication failed:", slog.Any("err", err))
-		}
+	g.tokenEntry = widget.NewPasswordEntry()
+	g.tokenEntry.SetPlaceHolder("Paste your OAuth token here if needed")
+
+	var ConnectBtn *widget.Button
+	ConnectBtn = widget.NewButton("Connect", func() {
+		auth := g.accountManager.GetSelected().Player.Auth
+		authCode := g.tokenEntry.Text
+
+		runBusy(ConnectBtn, "Connecting...", func() error {
+			return auth.AuthenticateWithAuthCode(authCode)
+		}, func(err error) {
+			if err != nil {
+				logger.Rlogger.Error("Authentication failed:", slog.Any("err", err))
+				dialog.ShowError(fmt.Errorf("authentication failed: %w", err), g.window)
+			} else {
+				g.tokenEntry.SetText("")
+			}
+
+			g.tokenEntry.OnChanged(g.tokenEntry.Text)
+		})
 	})
 
 	ConnectBtn.Disable()
-
-	g.tokenEntry = widget.NewPasswordEntry()
-	g.tokenEntry.SetPlaceHolder("Paste your OAuth token here if needed")
 
 	g.tokenEntry.OnChanged = func(s string) {
 		if strings.TrimSpace(s) != "" {
@@ -265,32 +300,31 @@ func (g *GUI) createLoginUI() {
 
 	var LoginBtn *widget.Button
 	LoginBtn = widget.NewButton("Authenticate", func() {
-		selectedAccount := g.accountManager.GetSelected()
+		auth := g.accountManager.GetSelected().Player.Auth
 
 		if runtime.GOOS == "android" || runtime.GOOS == "ios" {
-			selectedAccount.Player.Auth.OpenAuth()
+			auth.OpenAuth()
 			return
 		}
 
-		LoginBtn.Disable()
-		LoginBtn.SetText("Waiting for login...")
 		authStatus.Show()
 
-		go func() {
-			selectedAccount.Player.Auth.OpenAuth()
-
-			fyne.Do(func() {
-				LoginBtn.SetText("Authenticate")
-				LoginBtn.Enable()
-				authStatus.Hide()
-			})
-		}()
+		runBusy(LoginBtn, "Waiting for login...", func() error {
+			auth.OpenAuth()
+			return nil
+		}, func(error) {
+			authStatus.Hide()
+		})
 	})
 
 	var actionButtonBorder *fyne.Container
 	if runtime.GOOS != "android" && runtime.GOOS != "ios" {
-		resetBrowserBtn := widget.NewButton("Reset Browser", func() {
-			tools.ClearBrowserSession()
+		var resetBrowserBtn *widget.Button
+		resetBrowserBtn = widget.NewButton("Reset Browser", func() {
+			runBusy(resetBrowserBtn, "Resetting...", func() error {
+				tools.ClearBrowserSession()
+				return nil
+			}, nil)
 		})
 		actionButtonBorder = container.NewBorder(nil, nil, LoginBtn, nil, resetBrowserBtn)
 	} else {
@@ -300,12 +334,25 @@ func (g *GUI) createLoginUI() {
 	authContainer := container.NewBorder(nil, nil, actionButtonBorder, nil, g.tokenEntry)
 
 	g.retryConnectionBtn = widget.NewButton("Retry Last Connection", func() {
-		if g.accountManager.GetSelected().IsConnected() {
-			logger.Rlogger.Error("Retry last connection failed:")
-		}
-	})
+		selectedAccount := g.accountManager.GetSelected()
 
-	g.loginBox = container.NewVBox(deviceAuthBorder, authContainer, authStatus, ConnectBtn, g.retryConnectionBtn)
+		runBusy(g.retryConnectionBtn, "Connecting...", func() error {
+			if !selectedAccount.EnsureConnected() {
+				return fmt.Errorf("the saved login could not be used, authenticate again")
+			}
+
+			return nil
+		}, func(err error) {
+			if err != nil {
+				dialog.ShowError(err, g.window)
+			}
+
+			g.UpdateState()
+		})
+	})
+	g.retryConnectionBtn.Hide()
+
+	g.loginBox = container.NewVBox(g.connectingLabel, deviceAuthBorder, authContainer, authStatus, ConnectBtn, g.retryConnectionBtn)
 }
 
 func (g *GUI) createPlayerUI() {
@@ -373,13 +420,21 @@ func (g *GUI) createPlayerUI() {
 		g.showUploadReplayFileDialog()
 	})
 
-	disconnectBtn := widget.NewButton("Disconnect", func() {
+	var disconnectBtn *widget.Button
+	disconnectBtn = widget.NewButton("Disconnect", func() {
 		dialog.ShowConfirm("Disconnect", "Are you sure you want to disconnect this account ?", func(confirmed bool) {
-			if confirmed {
-				selectedAccount := g.accountManager.GetSelected()
-				selectedAccount.Player.Reset()
-				g.UpdateState()
+			if !confirmed {
+				return
 			}
+
+			selectedAccount := g.accountManager.GetSelected()
+
+			runBusy(disconnectBtn, "Disconnecting...", func() error {
+				selectedAccount.Player.Reset()
+				return nil
+			}, func(error) {
+				g.UpdateState()
+			})
 		}, g.window)
 	})
 

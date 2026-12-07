@@ -66,6 +66,7 @@ func NewApp(version string, app fyne.App) *App {
 		}
 	}
 
+	tools.ConfigureHTTPDefaults()
 	a.configureApp()
 
 	icon := fyne.NewStaticResource("logo.png", logoBytes)
@@ -313,13 +314,13 @@ func (a *App) initEvents() {
 			return
 		}
 
-		matchIndex := selectedAccount.Player.GetMatchHistoryIndex(matchGUID)
-		if matchIndex == -1 {
+		match, ok := selectedAccount.Player.MatchEntry(matchGUID)
+		if !ok {
 			dialog.ShowInformation("Fetch needed", "Fetch match history first to upload this replay.", a.window)
 			return
 		}
 
-		a.uploader.UploadMatchEntry(selectedAccount, selectedAccount.Player.MatchHistory[matchIndex])
+		a.uploader.UploadMatchEntry(selectedAccount, match)
 	}})
 
 	guiAccountManagerEventList := []tools.EventType{manager.EVENT_SELECT_ACCOUNT, manager.EVENT_ADD_ACCOUNT, manager.EVENT_DELETE_ACCOUNT}
@@ -330,6 +331,10 @@ func (a *App) initEvents() {
 	if rocket_network.AuthEventManager == nil {
 		rocket_network.AuthEventManager = tools.NewEventManager()
 	}
+
+	rocket_network.AuthEventManager.Subscribe(rocket_network.EventAuthStateChanged, tools.Listener{Mode: tools.ListenerUI, Callback: func(data any) {
+		a.gui.UpdateState()
+	}})
 
 	rocket_network.AuthEventManager.Subscribe(rocket_network.EventUserAuthenticated, tools.Listener{Mode: tools.ListenerBackground, Callback: func(data any) {
 		a.profileRefreshMu.Lock()
@@ -377,6 +382,8 @@ func (a *App) startManager() {
 	}
 
 	go func() {
+		a.accountManager.EnsureConnected()
+
 		a.profileRefreshMu.Lock()
 		a.accountManager.RefreshProfile()
 		a.profileRefreshMu.Unlock()

@@ -38,15 +38,37 @@ func (ac *Account) AccountName() string {
 		idName = " (ID: " + strconv.Itoa(ac.Player.Auth.ProfileId) + ")"
 	}
 
-	if ac.Player.PlayerName == "" {
+	playerName := ac.Player.Name()
+	if playerName == "" {
 		return "Player" + idName
 	}
 
-	return ac.Player.PlayerName + " (ID: " + strconv.Itoa(ac.Player.Auth.ProfileId) + ")"
+	return playerName + " (ID: " + strconv.Itoa(ac.Player.Auth.ProfileId) + ")"
 }
 
 func (ac *Account) IsConnected() bool {
-	return ac.Player.IsAuthenticated()
+	return ac.ConnectionState() == AuthStateConnected
+}
+
+func (ac *Account) ConnectionState() AuthState {
+	logger.FuncDebug()
+
+	state := ac.Player.Auth.State()
+	if state != AuthStateUnknown {
+		return state
+	}
+
+	if ac.Player.Auth.HasTokens() {
+		return AuthStateConnecting
+	}
+
+	return AuthStateDisconnected
+}
+
+func (ac *Account) EnsureConnected() bool {
+	logger.FuncDebug()
+
+	return ac.Player.Auth.EnsureConnected()
 }
 
 func (ac *Account) Id() int {
