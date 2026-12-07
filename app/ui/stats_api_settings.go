@@ -47,6 +47,7 @@ type StatsAPISettingPopup struct {
 	formEntries map[string]*widget.Entry
 	// Avoid the raw check callback when the check is changed by the code
 	updatingRawCheck bool
+	reloadGen        int
 }
 
 func NewStatsAPISettingPopup(p *Popup, locator *rlgame.Locator) *StatsAPISettingPopup {
@@ -118,13 +119,36 @@ func (sp *StatsAPISettingPopup) Show() {
 	sp.Popup.Show()
 }
 
-// reload detects the installs again, keeping the selected one when it still exists.
 func (sp *StatsAPISettingPopup) reload() {
+	logger.FuncDebug()
+
+	sp.reloadGen++
+	gen := sp.reloadGen
+
+	sp.installSelect.Disable()
+	sp.setStatus("Detecting Rocket League installations...")
+
+	go func() {
+		installs := sp.locator.Refresh()
+
+		fyne.Do(func() {
+			if gen != sp.reloadGen {
+				return
+			}
+
+			sp.installSelect.Enable()
+			sp.setStatus("")
+			sp.applyInstalls(installs)
+		})
+	}()
+}
+
+func (sp *StatsAPISettingPopup) applyInstalls(installs []rlgame.Install) {
 	logger.FuncDebug()
 
 	previous := sp.installSelect.Selected
 
-	sp.installs = sp.locator.Refresh()
+	sp.installs = installs
 
 	labels := make([]string, 0, len(sp.installs))
 	for _, install := range sp.installs {
@@ -141,6 +165,7 @@ func (sp *StatsAPISettingPopup) reload() {
 
 	if len(labels) == 0 {
 		sp.installSelect.ClearSelected()
+		sp.loadFile()
 		return
 	}
 

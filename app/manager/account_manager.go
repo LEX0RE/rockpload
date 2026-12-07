@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/LEX0RE/rockpload/app/config"
 	"github.com/LEX0RE/rockpload/app/constant"
@@ -23,14 +26,21 @@ const (
 	EVENT_DELETE_ACCOUNT tools.EventType = "delete_account"
 
 	gameVersionServiceURL = "https://lexore.ca/rocky/api/rockpload/game-version"
+
+	gameVersionServiceTimeout = 15 * time.Second
 )
 
+var gameVersionClient = &http.Client{Timeout: gameVersionServiceTimeout}
+
 type AccountManager struct {
-	appConfig         *config.AppConfig
+	appConfig *config.AppConfig
+
+	psyNetMu          sync.Mutex
 	psyNetList        []*rlapi.PsyNet
 	lastWorkingPsynet *rlapi.PsyNet
-	// Best known build secret, used for versions detected without one (e.g. from RL logs).
-	buildSecret string
+	buildSecret       string
+
+	playlistMu sync.Mutex
 
 	EventManager *tools.EventManager
 }
@@ -55,7 +65,6 @@ func NewAccountManager(appConfig *config.AppConfig) *AccountManager {
 	am.setBuildSecret(lastWorkingVersion.BuildSecret)
 
 	am.seedKnownPlaylists()
-	am.RefreshProfile()
 
 	return am
 }
@@ -65,7 +74,7 @@ func (am *AccountManager) GetByPlayerName(playerName string) *rocket_network.Acc
 
 	allAccount := am.GetAll()
 	for _, a := range allAccount {
-		if a != nil && a.Player != nil && a.Player.PlayerName == playerName {
+		if a != nil && a.Player != nil && a.Player.Name() == playerName {
 			return a
 		}
 	}
@@ -78,7 +87,7 @@ func (am *AccountManager) GetByPlayerID(playerID string) *rocket_network.Account
 
 	allAccount := am.GetAll()
 	for _, a := range allAccount {
-		if a == nil || a.Player == nil || a.Player.PlayerID == nil {
+		if a == nil || a.Player == nil || a.Player.ID() == nil {
 			continue
 		}
 
@@ -151,7 +160,7 @@ func (am *AccountManager) GetUnused() *rocket_network.Account {
 	logger.FuncDebug()
 
 	for _, ac := range am.appConfig.AccountSettings.Get() {
-		if ac.IsUnused {
+		if ac.IsUnused() {
 			return ac
 		}
 	}
@@ -176,15 +185,15 @@ func (am *AccountManager) SetUnused(accountId int) {
 	logger.FuncDebug()
 
 	for _, ac := range am.appConfig.AccountSettings.Get() {
-		if ac.IsUnused {
-			ac.Player.LastCheckOnline = false
+		if ac.IsUnused() {
+			ac.Player.SetLastCheckOnline(false)
 		}
 
-		ac.IsUnused = false
+		ac.SetUnused(false)
 	}
 
 	if _, ok := am.appConfig.AccountSettings.Get()[accountId]; ok {
-		am.appConfig.AccountSettings.Get()[accountId].IsUnused = true
+		am.appConfig.AccountSettings.Get()[accountId].SetUnused(true)
 	}
 
 	nextUnused := am.GetUnused()
@@ -202,7 +211,7 @@ func (am *AccountManager) GetActives() []*rocket_network.Account {
 
 	actives := make([]*rocket_network.Account, 0, len(am.appConfig.AccountSettings.Get()))
 	for _, ac := range am.appConfig.AccountSettings.Get() {
-		if ac.IsUnused || !ac.Player.IsAuthenticated() {
+		if ac.IsUnused() || !ac.Player.IsAuthenticated() {
 			continue
 		}
 
@@ -245,7 +254,7 @@ func (am *AccountManager) Add() *rocket_network.Account {
 
 	for i := 0; ; i++ {
 		if _, ok := am.appConfig.AccountSettings.Get()[i]; !ok {
-			temp := am.appConfig.AccountSettings.Get()
+			temp := maps.Clone(am.appConfig.AccountSettings.Get())
 			temp[i] = rocket_network.NewAccount(i)
 			am.appConfig.AccountSettings.Set(temp)
 
@@ -264,7 +273,7 @@ func (am *AccountManager) Delete(accountId int) {
 	}
 
 	if _, ok := am.appConfig.AccountSettings.Get()[accountId]; ok {
-		temp := am.appConfig.AccountSettings.Get()
+		temp := maps.Clone(am.appConfig.AccountSettings.Get())
 		accountDeleted := temp[accountId]
 		accountDeleted.Player.Reset()
 
@@ -293,7 +302,7 @@ func (am *AccountManager) RefreshMatchHistory(ac *rocket_network.Account) error 
 		return err
 	}
 
-	am.recordKnownPlaylists(ac.Player.MatchHistory)
+	am.recordKnownPlaylists(ac.Player.Matches())
 
 	return nil
 }
@@ -314,7 +323,7 @@ func (am *AccountManager) RefreshInfo() {
 			continue
 		}
 
-		am.recordKnownPlaylists(ac.Player.MatchHistory)
+		am.recordKnownPlaylists(ac.Player.Matches())
 	}
 }
 
@@ -338,7 +347,10 @@ func (am *AccountManager) seedKnownPlaylists() {
 func (am *AccountManager) mergeKnownPlaylistIDs(ids []int) {
 	logger.FuncDebug()
 
-	known := am.appConfig.BehaviorConfig.KnownPlaylists.Get()
+	am.playlistMu.Lock()
+	defer am.playlistMu.Unlock()
+
+	known := slices.Clone(am.appConfig.BehaviorConfig.KnownPlaylists.Get())
 
 	knownSet := make(map[int]bool, len(known))
 	for _, entry := range known {
@@ -384,6 +396,15 @@ func (am *AccountManager) RefreshProfile() {
 func (am *AccountManager) AddPsyNetVersion(rlVersionInfo RLVersionInfo) {
 	logger.FuncDebug()
 
+	am.psyNetMu.Lock()
+	defer am.psyNetMu.Unlock()
+
+	am.addPsyNetVersionLocked(rlVersionInfo)
+}
+
+func (am *AccountManager) addPsyNetVersionLocked(rlVersionInfo RLVersionInfo) {
+	logger.FuncDebug()
+
 	if rlVersionInfo.GameVersion == "" || rlVersionInfo.FeatureSet == "" {
 		return
 	}
@@ -411,6 +432,15 @@ func (am *AccountManager) AddPsyNetVersion(rlVersionInfo RLVersionInfo) {
 func (am *AccountManager) setBuildSecret(buildSecret string) {
 	logger.FuncDebug()
 
+	am.psyNetMu.Lock()
+	defer am.psyNetMu.Unlock()
+
+	am.setBuildSecretLocked(buildSecret)
+}
+
+func (am *AccountManager) setBuildSecretLocked(buildSecret string) {
+	logger.FuncDebug()
+
 	if buildSecret != "" {
 		am.buildSecret = buildSecret
 	}
@@ -436,7 +466,7 @@ func (am *AccountManager) uploadStatusMap() map[int]bool {
 		for pid := range uploadActiveMap {
 			currentAccount := accountMap[pid]
 
-			if currentAccount.Player.PlayerID != nil && currentAccount.Player.LastCheckOnline {
+			if currentAccount.Player.ID() != nil && currentAccount.Player.IsLastCheckOnline() {
 				logger.Rlogger.Debug("Account could be connected, upload is skipped", slog.Any("Account", currentAccount.AccountName()))
 				uploadActiveMap[pid] = false
 			}
@@ -466,15 +496,17 @@ func (am *AccountManager) onlineStatusFromAccount(account *rocket_network.Accoun
 		return account.Player.GetProfiles(psyNet, rocket_network.PlayerList(playerList).ToPlayerIDs())
 	})
 	for _, player := range playerList {
-		if player.PlayerID == nil {
+		playerID := player.ID()
+		if playerID == nil {
 			continue
 		}
 
 		for _, profile := range profiles {
 			if player.EqualStringID(profile.PlayerID) {
+				online := profile.PresenceState == "Online"
 				player.SetProfile(profile)
-				player.LastCheckOnline = profile.PresenceState == "Online"
-				onlineStatus[*player.PlayerID] = player.LastCheckOnline
+				player.SetLastCheckOnline(online)
+				onlineStatus[*playerID] = online
 				break
 			}
 		}
@@ -483,19 +515,16 @@ func (am *AccountManager) onlineStatusFromAccount(account *rocket_network.Accoun
 	return onlineStatus
 }
 
+// tryRotatingPsyNet can run from several goroutines: the requests run without the lock, only the list changes take it
 func tryRotatingPsyNet[T any](am *AccountManager, request func(*rlapi.PsyNet) (T, error)) (T, error) {
 	logger.FuncDebug()
 
-	if len(am.psyNetList) <= 0 {
-		am.AddPsyNetVersion(toRLVersionInfo(rlapi.NewPsyNet()))
-	}
-
-	defaultVersion := toRLVersionInfo(am.psyNetList[0])
+	attempts := am.psyNetCount()
 	var result T
 	var err error
 
-	for {
-		currPsyNet := am.psyNetList[0]
+	for range attempts {
+		currPsyNet := am.currentPsyNet()
 
 		result, err = request(currPsyNet)
 		if err == nil {
@@ -503,39 +532,87 @@ func tryRotatingPsyNet[T any](am *AccountManager, request func(*rlapi.PsyNet) (T
 			return result, nil
 		}
 
-		if len(am.psyNetList) < 2 {
+		if attempts < 2 {
 			break
 		}
 
 		logger.Rlogger.Info("PsyNet version info seems not good, trying with another one")
-		current := am.psyNetList[0]
-		am.psyNetList = append(am.psyNetList[1:], current)
-
-		if toRLVersionInfo(am.psyNetList[0]) == defaultVersion {
-			break
-		}
+		am.rotatePsyNet(currPsyNet)
 	}
 
-	countBefore := len(am.psyNetList)
 	if remoteVersion, remoteErr := fetchRemoteGameVersion(); remoteErr == nil {
-		am.setBuildSecret(remoteVersion.BuildSecret)
-		am.AddPsyNetVersion(remoteVersion)
+		if remotePsyNet := am.addRemotePsyNet(remoteVersion); remotePsyNet != nil {
+			result, err = request(remotePsyNet)
+			if err == nil {
+				am.updateLastWorkingPsyNet(remotePsyNet)
+				return result, nil
+			}
+		}
 	} else {
 		logger.Rlogger.Warn("Failed to fetch fallback PsyNet version from Rocky website", slog.Any("err", remoteErr))
 	}
 
-	if len(am.psyNetList) > countBefore {
-		remotePsyNet := am.psyNetList[len(am.psyNetList)-1]
-
-		result, err = request(remotePsyNet)
-		if err == nil {
-			am.updateLastWorkingPsyNet(remotePsyNet)
-			return result, nil
-		}
-	}
-
 	logger.Rlogger.Info("Error with current PsyNet and no other PsyNet version found")
 	return result, err
+}
+
+func (am *AccountManager) psyNetCount() int {
+	logger.FuncDebug()
+
+	am.psyNetMu.Lock()
+	defer am.psyNetMu.Unlock()
+
+	am.ensurePsyNetLocked()
+
+	return len(am.psyNetList)
+}
+
+func (am *AccountManager) currentPsyNet() *rlapi.PsyNet {
+	logger.FuncDebug()
+
+	am.psyNetMu.Lock()
+	defer am.psyNetMu.Unlock()
+
+	am.ensurePsyNetLocked()
+
+	return am.psyNetList[0]
+}
+
+func (am *AccountManager) ensurePsyNetLocked() {
+	if len(am.psyNetList) <= 0 {
+		am.addPsyNetVersionLocked(toRLVersionInfo(rlapi.NewPsyNet()))
+	}
+}
+
+func (am *AccountManager) rotatePsyNet(failed *rlapi.PsyNet) {
+	logger.FuncDebug()
+
+	am.psyNetMu.Lock()
+	defer am.psyNetMu.Unlock()
+
+	if len(am.psyNetList) < 2 || am.psyNetList[0] != failed {
+		return
+	}
+
+	am.psyNetList = append(am.psyNetList[1:], failed)
+}
+
+func (am *AccountManager) addRemotePsyNet(remoteVersion RLVersionInfo) *rlapi.PsyNet {
+	logger.FuncDebug()
+
+	am.psyNetMu.Lock()
+	defer am.psyNetMu.Unlock()
+
+	am.setBuildSecretLocked(remoteVersion.BuildSecret)
+
+	countBefore := len(am.psyNetList)
+	am.addPsyNetVersionLocked(remoteVersion)
+
+	if len(am.psyNetList) > countBefore {
+		return am.psyNetList[len(am.psyNetList)-1]
+	}
+
+	return nil
 }
 
 func (am *AccountManager) updateLastWorkingPsyNet(psynet *rlapi.PsyNet) {
@@ -545,18 +622,29 @@ func (am *AccountManager) updateLastWorkingPsyNet(psynet *rlapi.PsyNet) {
 		return
 	}
 
+	am.psyNetMu.Lock()
+	defer am.psyNetMu.Unlock()
+
 	if am.lastWorkingPsynet != nil && toRLVersionInfo(am.lastWorkingPsynet) == toRLVersionInfo(psynet) {
 		return
 	}
 
 	am.lastWorkingPsynet = psynet
-	am.setBuildSecret(psynet.GetBuildSecret())
+	am.setBuildSecretLocked(psynet.GetBuildSecret())
 
 	if err := tools.SaveJSONFilePath(constant.Paths.LastCachedGameVersion, toRLVersionInfo(am.lastWorkingPsynet)); err != nil {
 		logger.Rlogger.Warn("Failed to save PsyNet version info to cache", slog.Any("err", err))
 	} else {
 		newGameVersion, newFeatureSet := psynet.GetVersion()
 		logger.Rlogger.Info("Last working PsyNet version cached", slog.Any("game_version", newGameVersion), slog.Any("feature_set", newFeatureSet))
+	}
+}
+
+func (am *AccountManager) EnsureConnected() {
+	logger.FuncDebug()
+
+	for _, ac := range am.GetAll() {
+		ac.EnsureConnected()
 	}
 }
 
@@ -572,7 +660,7 @@ func toRLVersionInfo(psyNet *rlapi.PsyNet) RLVersionInfo {
 func fetchRemoteGameVersion() (RLVersionInfo, error) {
 	logger.FuncDebug()
 
-	resp, err := http.Get(gameVersionServiceURL)
+	resp, err := gameVersionClient.Get(gameVersionServiceURL)
 	if err != nil {
 		return RLVersionInfo{}, err
 	}

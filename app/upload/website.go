@@ -148,7 +148,7 @@ func (w *Website) uploadMultipart(filePath string, replayUpload ReplayUpload) er
 
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 
-	client := &http.Client{}
+	client := transferClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -211,7 +211,7 @@ func (w *Website) createUploadSession() (*presignedUploadSession, error) {
 	}
 	req.URL.RawQuery = q.Encode()
 
-	client := &http.Client{}
+	client := apiClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -260,7 +260,7 @@ func (w *Website) putReplay(uploadURL string, filePath string) error {
 
 	req.ContentLength = info.Size()
 
-	client := &http.Client{}
+	client := transferClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -323,7 +323,7 @@ func (w *Website) uploadStatus(fileID string) (*presignedUploadStatus, error) {
 		req.Header.Set("Authorization", w.config.AuthorizationHeader())
 	}
 
-	client := &http.Client{}
+	client := apiClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -381,7 +381,7 @@ func (w *Website) UploadLive(liveStats *rocket_network.LiveStats) error {
 	}
 	req.URL.RawQuery = q.Encode()
 
-	client := &http.Client{}
+	client := apiClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -427,7 +427,7 @@ func (w *Website) pingRequiresOK() error {
 		req.Header.Set("Authorization", w.config.AuthorizationHeader())
 	}
 
-	client := &http.Client{}
+	client := apiClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -479,7 +479,7 @@ func (w *Website) patchTitle(fileName string, respBody []byte) {
 		patchReq.Header.Set("Authorization", w.config.AuthorizationHeader())
 	}
 
-	patchClient := &http.Client{}
+	patchClient := apiClient
 	patchResp, err := patchClient.Do(patchReq)
 	if err != nil {
 		logger.Rlogger.Debug("Failed to patch replay title", "err", err)
@@ -517,7 +517,7 @@ func (w *Website) pingNotFoundIsValid() error {
 		req.Header.Set("Authorization", w.config.AuthorizationHeader())
 	}
 
-	client := &http.Client{}
+	client := apiClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

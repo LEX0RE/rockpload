@@ -1,11 +1,13 @@
 package rocket_network
 
 import (
+	"encoding/json"
 	"log/slog"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/LEX0RE/rockpload/app/tools/logger"
 
@@ -19,8 +21,8 @@ func (pl PlayerList) ToPlayerIDs() []rlapi.PlayerID {
 
 	playerIds := make([]rlapi.PlayerID, 0, len(pl))
 	for _, player := range pl {
-		if player.PlayerID != nil {
-			playerIds = append(playerIds, *player.PlayerID)
+		if playerID := player.ID(); playerID != nil {
+			playerIds = append(playerIds, *playerID)
 		}
 	}
 
@@ -47,10 +49,74 @@ type Player struct {
 	LinkedPlatforms    []LinkedPlatform   `json:"linked_platforms,omitempty"`
 	MatchHistory       []rlapi.MatchEntry `json:"-"`
 	CachedMatchHistory []CachedMatchEntry `json:"cached_match_history,omitempty"`
-	LastCheckOnline    bool               `json:"-"`
 
-	rpcMu  sync.Mutex `json:"-"`
-	authMu sync.Mutex `json:"-"`
+	lastCheckOnline atomic.Bool
+
+	dataMu sync.RWMutex `json:"-"`
+	rpcMu  sync.Mutex   `json:"-"`
+	authMu sync.Mutex   `json:"-"`
+}
+
+func (p *Player) MarshalJSON() ([]byte, error) {
+	logger.FuncDebug()
+
+	type Alias Player
+
+	p.dataMu.RLock()
+	defer p.dataMu.RUnlock()
+
+	return json.Marshal((*Alias)(p))
+}
+
+func (p *Player) Name() string {
+	p.dataMu.RLock()
+	defer p.dataMu.RUnlock()
+
+	return p.PlayerName
+}
+
+func (p *Player) ID() *rlapi.PlayerID {
+	p.dataMu.RLock()
+	defer p.dataMu.RUnlock()
+
+	return p.PlayerID
+}
+
+func (p *Player) Matches() []rlapi.MatchEntry {
+	p.dataMu.RLock()
+	defer p.dataMu.RUnlock()
+
+	return p.MatchHistory
+}
+
+func (p *Player) CachedMatches() []CachedMatchEntry {
+	p.dataMu.RLock()
+	defer p.dataMu.RUnlock()
+
+	return p.CachedMatchHistory
+}
+
+func (p *Player) MatchEntry(matchGUID string) (rlapi.MatchEntry, bool) {
+	logger.FuncDebug()
+
+	matches := p.Matches()
+
+	index := slices.IndexFunc(matches, func(m rlapi.MatchEntry) bool {
+		return m.Match.MatchGUID == matchGUID
+	})
+	if index == -1 {
+		return rlapi.MatchEntry{}, false
+	}
+
+	return matches[index], true
+}
+
+func (p *Player) IsLastCheckOnline() bool {
+	return p.lastCheckOnline.Load()
+}
+
+func (p *Player) SetLastCheckOnline(online bool) {
+	p.lastCheckOnline.Store(online)
 }
 
 func NewPlayer(profileId int) *Player {
@@ -62,17 +128,22 @@ func NewPlayer(profileId int) *Player {
 }
 
 func (p *Player) SetProfile(profile rlapi.PlayerData) {
+	p.dataMu.Lock()
+	defer p.dataMu.Unlock()
+
 	p.PlayerName = profile.PlayerName
 }
 
 func (p *Player) Reset() {
 	logger.FuncDebug()
 
+	p.dataMu.Lock()
 	p.PlayerName = "Player"
 	p.PlayerID = nil
 	p.LinkedPlatforms = nil
 	p.MatchHistory = nil
 	p.CachedMatchHistory = nil
+	p.dataMu.Unlock()
 
 	p.Auth.clearToken()
 }
@@ -91,11 +162,11 @@ func (p *Player) GetInfo(psyNet *rlapi.PsyNet) (err error) {
 	if err != nil {
 		return err
 	}
-	p.PlayerID = playerId
+	p.setPlayerID(playerId)
 
 	defer rpc.Close()
 
-	playerData, err := GetProfiles(rpc, []rlapi.PlayerID{*p.PlayerID})
+	playerData, err := GetProfiles(rpc, []rlapi.PlayerID{*playerId})
 	if err != nil {
 		logger.Rlogger.Error("Failed to get profiles:", slog.Any("err", err))
 		return err
@@ -103,19 +174,19 @@ func (p *Player) GetInfo(psyNet *rlapi.PsyNet) (err error) {
 
 	p.SetProfile(playerData[0])
 
-	p.MatchHistory, err = GetReplays(rpc)
+	matchHistory, err := GetReplays(rpc)
 	if err != nil {
 		logger.Rlogger.Error("Failed to get replays:", slog.Any("err", err))
 		return err
 	}
 
-	sort.Slice(p.MatchHistory, func(i, j int) bool {
-		return p.MatchHistory[i].Match.RecordStartTimestamp > p.MatchHistory[j].Match.RecordStartTimestamp
+	sort.Slice(matchHistory, func(i, j int) bool {
+		return matchHistory[i].Match.RecordStartTimestamp > matchHistory[j].Match.RecordStartTimestamp
 	})
 
-	p.CachedMatchHistory = make([]CachedMatchEntry, 0, len(p.MatchHistory))
-	for _, entry := range p.MatchHistory {
-		p.CachedMatchHistory = append(p.CachedMatchHistory, CachedMatchEntry{
+	cachedMatchHistory := make([]CachedMatchEntry, 0, len(matchHistory))
+	for _, entry := range matchHistory {
+		cachedMatchHistory = append(cachedMatchHistory, CachedMatchEntry{
 			MatchGUID:            entry.Match.MatchGUID,
 			RecordStartTimestamp: entry.Match.RecordStartTimestamp,
 			Playlist:             entry.Match.Playlist,
@@ -124,7 +195,19 @@ func (p *Player) GetInfo(psyNet *rlapi.PsyNet) (err error) {
 		})
 	}
 
+	p.dataMu.Lock()
+	p.MatchHistory = matchHistory
+	p.CachedMatchHistory = cachedMatchHistory
+	p.dataMu.Unlock()
+
 	return nil
+}
+
+func (p *Player) setPlayerID(playerID *rlapi.PlayerID) {
+	p.dataMu.Lock()
+	defer p.dataMu.Unlock()
+
+	p.PlayerID = playerID
 }
 
 func (p *Player) UpdateProfile(psyNet *rlapi.PsyNet) (err error) {
@@ -136,15 +219,15 @@ func (p *Player) UpdateProfile(psyNet *rlapi.PsyNet) (err error) {
 	}
 	defer p.rpcMu.Unlock()
 
-	var rpc *rlapi.PsyNetRPC
-	rpc, p.PlayerID, err = GetRPC(psyNet, p)
+	rpc, playerID, err := GetRPC(psyNet, p)
 	if err != nil {
 		return err
 	}
+	p.setPlayerID(playerID)
 
 	defer rpc.Close()
 
-	playerData, err := GetProfiles(rpc, []rlapi.PlayerID{*p.PlayerID})
+	playerData, err := GetProfiles(rpc, []rlapi.PlayerID{*playerID})
 	if err != nil {
 		logger.Rlogger.Error("Failed to get profiles:", slog.Any("err", err))
 		return err
@@ -225,7 +308,7 @@ func (p *Player) Equal(otherPlayer *Player) bool {
 		return false
 	}
 
-	return p.EqualID(otherPlayer.PlayerID)
+	return p.EqualID(otherPlayer.ID())
 }
 
 func (p *Player) EqualID(otherPlayerID *rlapi.PlayerID) bool {
@@ -241,11 +324,12 @@ func (p *Player) EqualID(otherPlayerID *rlapi.PlayerID) bool {
 func (p *Player) EqualStringID(otherPlayerStringID string) bool {
 	logger.FuncDebug()
 
-	if p.PlayerID == nil {
+	playerID := p.ID()
+	if playerID == nil {
 		return false
 	}
 
-	return strings.EqualFold(p.PlayerID.String(), otherPlayerStringID)
+	return strings.EqualFold(playerID.String(), otherPlayerStringID)
 }
 
 func (p *Player) LinkPlatform(playerID string, playerName string) bool {
@@ -257,6 +341,9 @@ func (p *Player) LinkPlatform(playerID string, playerName string) bool {
 	}
 
 	linked := LinkedPlatform{PlayerID: playerID, PlayerName: playerName}
+
+	p.dataMu.Lock()
+	defer p.dataMu.Unlock()
 
 	for i, existing := range p.LinkedPlatforms {
 		existingPlatform, _, _ := rlapi.ParsePlayerID(existing.PlayerID)
@@ -279,6 +366,9 @@ func (p *Player) LinkPlatform(playerID string, playerName string) bool {
 func (p *Player) UnlinkPlatform(playerID string) bool {
 	logger.FuncDebug()
 
+	p.dataMu.Lock()
+	defer p.dataMu.Unlock()
+
 	count := len(p.LinkedPlatforms)
 	p.LinkedPlatforms = slices.DeleteFunc(p.LinkedPlatforms, func(l LinkedPlatform) bool {
 		return strings.EqualFold(l.PlayerID, playerID)
@@ -290,6 +380,9 @@ func (p *Player) UnlinkPlatform(playerID string) bool {
 func (p *Player) KnownPlayerIDs() []string {
 	logger.FuncDebug()
 
+	p.dataMu.RLock()
+	defer p.dataMu.RUnlock()
+
 	ids := make([]string, 0, len(p.LinkedPlatforms)+1)
 	if p.PlayerID != nil {
 		ids = append(ids, p.PlayerID.String())
@@ -300,12 +393,4 @@ func (p *Player) KnownPlayerIDs() []string {
 	}
 
 	return ids
-}
-
-func (p *Player) GetMatchHistoryIndex(matchGUID string) int {
-	logger.FuncDebug()
-
-	return slices.IndexFunc(p.MatchHistory, func(m rlapi.MatchEntry) bool {
-		return m.Match.MatchGUID == matchGUID
-	})
 }

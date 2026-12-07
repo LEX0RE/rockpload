@@ -3,7 +3,6 @@ package upload
 import (
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 
 	"github.com/LEX0RE/rockpload/app/tools/logger"
@@ -11,7 +10,7 @@ import (
 
 func downloadFile(url string) (string, error) {
 	logger.FuncDebug()
-	resp, err := http.Get(url)
+	resp, err := transferClient.Get(url)
 	if err != nil {
 		return "", err
 	}
@@ -29,6 +28,7 @@ func downloadFile(url string) (string, error) {
 
 	_, err = io.Copy(tmpFile, resp.Body)
 	if err != nil {
+		os.Remove(tmpFile.Name())
 		return "", err
 	}
 

@@ -1,6 +1,7 @@
 package rocket_network
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LEX0RE/rockpload/app/constant"
@@ -20,6 +22,7 @@ import (
 
 const (
 	EventUserAuthenticated tools.EventType = "user_authenticated"
+	EventAuthStateChanged  tools.EventType = "auth_state_changed"
 
 	TokenFilePrefix = "token_profile_"
 
@@ -27,6 +30,15 @@ const (
 )
 
 var AuthEventManager *tools.EventManager
+
+type AuthState int32
+
+const (
+	AuthStateUnknown AuthState = iota
+	AuthStateConnecting
+	AuthStateConnected
+	AuthStateDisconnected
+)
 
 type Auth struct {
 	ProfileId  int                       `json:"profile_id"`
@@ -40,6 +52,8 @@ type Auth struct {
 	fileEGSMu sync.Mutex `json:"-"`
 	eosMu     sync.Mutex `json:"-"`
 	egsMu     sync.Mutex `json:"-"`
+
+	state atomic.Int32
 }
 
 type AuthTokenPath struct {
@@ -82,10 +96,33 @@ func (a *Auth) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+func (a *Auth) State() AuthState {
+	return AuthState(a.state.Load())
+}
+
+func (a *Auth) setState(state AuthState) {
+	logger.FuncDebug()
+
+	previous := AuthState(a.state.Swap(int32(state)))
+	if previous != state && AuthEventManager != nil {
+		AuthEventManager.Notify(EventAuthStateChanged, a.ProfileId)
+	}
+}
+
+func (a *Auth) EnsureConnected() bool {
+	logger.FuncDebug()
+
+	if a.State() != AuthStateConnected && a.HasTokens() {
+		a.setState(AuthStateConnecting)
+	}
+
+	return a.getValidToken() != nil
+}
+
 func (a *Auth) HasTokens() bool {
 	logger.FuncDebug()
 
-	if a.egsToken != nil || a.eosToken != nil {
+	if a.State() == AuthStateConnected {
 		return true
 	}
 
@@ -147,29 +184,41 @@ func (a *Auth) AuthenticateWithAuthCode(authCode string) (err error) {
 	return nil
 }
 
-func (a *Auth) AuthenticateWithDeviceCode() (err error) {
+func (a *Auth) AuthenticateWithDeviceCode(ctx context.Context) error {
 	logger.FuncDebug()
 
-	var eosToken *rlapi.EOSTokenResponse
-
-	for range a.deviceAuth.ExpiresIn / a.deviceAuth.Interval {
-		eosToken, err = a.egs.WaitForDeviceAuthorization(a.deviceAuth)
-		if err == nil {
-			break
-		}
-
-		time.Sleep(time.Duration(a.deviceAuth.Interval) * time.Second)
+	if a.deviceAuth == nil {
+		return fmt.Errorf("no device code, get one first")
 	}
 
-	if err != nil {
-		a.logger.Error("Failed to authenticate with refresh token", slog.Any("err", err))
-		return err
-	} else {
+	device := *a.deviceAuth
+	interval := max(device.Interval, 1)
+	deadline := time.Now().Add(time.Duration(device.ExpiresIn) * time.Second)
+
+	singlePoll := device
+	singlePoll.Interval = interval
+	singlePoll.ExpiresIn = interval
+
+	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		eosToken, err := a.egs.WaitForDeviceAuthorization(&singlePoll)
+		if err != nil {
+			continue
+		}
+
 		a.setEOSToken(eosToken)
 		AuthEventManager.Notify(EventUserAuthenticated, nil)
 
 		return nil
 	}
+
+	err := fmt.Errorf("the device code expired before it was authorized")
+	a.logger.Error("Failed to authenticate with device code", slog.Any("err", err))
+
+	return err
 }
 
 func (a *Auth) GetDeviceCode() (deviceAuth *rlapi.DeviceAuthResponse, err error) {
@@ -197,8 +246,13 @@ func (a *Auth) isAuthenticated() bool {
 func (a *Auth) clearToken() {
 	logger.FuncDebug()
 
+	a.eosMu.Lock()
+	a.egsMu.Lock()
 	a.egsToken = nil
 	a.eosToken = nil
+	a.egsMu.Unlock()
+	a.eosMu.Unlock()
+	a.setState(AuthStateDisconnected)
 
 	tokenPath := a.tokenPath()
 	if err := os.Remove(tokenPath.EGS); err != nil && !os.IsNotExist(err) {
@@ -217,6 +271,19 @@ func (a *Auth) getValidToken() *rlapi.EOSTokenResponse {
 
 	a.eosMu.Lock()
 	defer a.eosMu.Unlock()
+
+	token := a.loadValidToken()
+	if token != nil {
+		a.setState(AuthStateConnected)
+	} else {
+		a.setState(AuthStateDisconnected)
+	}
+
+	return token
+}
+
+func (a *Auth) loadValidToken() *rlapi.EOSTokenResponse {
+	logger.FuncDebug()
 
 	if a.eosToken == nil && a.egsToken == nil {
 		a.readTokens()
@@ -270,6 +337,7 @@ func (a *Auth) setEOSToken(token *rlapi.EOSTokenResponse) {
 
 	a.eosToken = token
 	a.saveEOSToken()
+	a.setState(AuthStateConnected)
 }
 
 func (a *Auth) tokenPath() AuthTokenPath {

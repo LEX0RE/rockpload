@@ -19,6 +19,7 @@ import (
 )
 
 const (
+	EventUploadPreparing       tools.EventType = "upload_preparing"
 	EventUploadStarted         tools.EventType = "upload_started"
 	EventUploadCompleted       tools.EventType = "upload_completed"
 	EventUploadPlayerCompleted tools.EventType = "upload_player_completed"
@@ -88,19 +89,21 @@ func (u *Uploader) Run() {
 		logger.Rlogger.Debug("Duplicate Run at the same time, skipping")
 		return
 	}
-	defer u.lockInRunRLAPI.Unlock()
-
-	logger.Rlogger.Info("Start Upload Replays Process")
-
-	u.EventManager.Notify(EventUploadStarted, nil)
-	u.EventManager.Notify(EventUploadProgress, 0)
 
 	go func() {
+		defer u.lockInRunRLAPI.Unlock()
+
+		logger.Rlogger.Info("Start Upload Replays Process")
+
+		u.EventManager.Notify(EventUploadPreparing, nil)
+		u.EventManager.Notify(EventUploadStarted, nil)
+		u.EventManager.Notify(EventUploadProgress, 0)
+
 		accountList := u.accountManager.GetAll()
 
 		allReplaysLength := 0
 		for _, ac := range accountList {
-			allReplaysLength += len(ac.Player.MatchHistory)
+			allReplaysLength += len(ac.Player.Matches())
 		}
 
 		uploadCtx := &uploadCtx{
@@ -214,7 +217,7 @@ func (u *Uploader) UploadMatchEntry(ac *rocket_network.Account, match rlapi.Matc
 		}
 		defer os.Remove(filePath)
 
-		replayUpload := ReplayUpload{PlayerName: ac.Player.PlayerName, PlayerIDs: ac.Player.KnownPlayerIDs(), Replay: match}
+		replayUpload := ReplayUpload{PlayerName: ac.Player.Name(), PlayerIDs: ac.Player.KnownPlayerIDs(), Replay: match}
 
 		var uploadErrors []error
 
@@ -251,7 +254,7 @@ func (u *Uploader) upload(uploadCtx *uploadCtx) {
 	ac := uploadCtx.accountList[uploadCtx.accountIndex]
 
 	matchHistoryOrdered := []rlapi.MatchEntry{}
-	for _, replay := range ac.Player.MatchHistory {
+	for _, replay := range ac.Player.Matches() {
 		matchHistoryOrdered = append(matchHistoryOrdered, replay)
 	}
 
@@ -348,7 +351,7 @@ func (u *Uploader) singleUpload(uploadCtx *uploadCtx, getFilePath func() (string
 
 		logger.Rlogger.Debug("Uploading replay", slog.Any("matchGUID", match.Match.MatchGUID), slog.Any("filePath", filePath))
 
-		err = storage.UploadReplay(filePath, ReplayUpload{PlayerName: ac.Player.PlayerName, PlayerIDs: ac.Player.KnownPlayerIDs(), Replay: match})
+		err = storage.UploadReplay(filePath, ReplayUpload{PlayerName: ac.Player.Name(), PlayerIDs: ac.Player.KnownPlayerIDs(), Replay: match})
 		if err != nil {
 			logger.Rlogger.Error("Upload error:", slog.Any("err", err))
 		} else {

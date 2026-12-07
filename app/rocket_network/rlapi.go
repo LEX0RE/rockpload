@@ -14,7 +14,7 @@ import (
 func GetRPC(psyNet *rlapi.PsyNet, p *Player) (*rlapi.PsyNetRPC, *rlapi.PlayerID, error) {
 	logger.FuncDebug()
 
-	logger.Rlogger.Info("Log in to player account", slog.Any("PlayerName", p.PlayerName), slog.Any("PlayerID", p.PlayerID), slog.Any("Online", p.LastCheckOnline))
+	logger.Rlogger.Info("Log in to player account", slog.Any("PlayerName", p.Name()), slog.Any("PlayerID", p.ID()), slog.Any("Online", p.IsLastCheckOnline()))
 
 	if !p.IsAuthenticated() {
 		logger.Rlogger.Error("No valid authentication token found. Please retrieve a new token.")

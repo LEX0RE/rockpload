@@ -168,7 +168,7 @@ func (rls *RLSupervisor) verifyRLPlayerDetected(logInfo *RLPlayerLogInfo) {
 
 	if byIDFound := rls.accountManager.GetByPlayerID(logInfo.ID); byIDFound != nil {
 		if rls.RLLogInfo.AccountFound != nil && rls.RLLogInfo.AccountFound.Id() != byIDFound.Id() {
-			rls.RLLogInfo.AccountFound.Player.LastCheckOnline = false
+			rls.RLLogInfo.AccountFound.Player.SetLastCheckOnline(false)
 		}
 
 		rls.RLLogInfo.AccountFound = byIDFound
@@ -186,8 +186,8 @@ func (rls *RLSupervisor) verifyRLPlayerDetected(logInfo *RLPlayerLogInfo) {
 		return
 	}
 
-	if !rls.RLLogInfo.AccountFound.Player.LastCheckOnline {
-		rls.RLLogInfo.AccountFound.Player.LastCheckOnline = true
+	if !rls.RLLogInfo.AccountFound.Player.IsLastCheckOnline() {
+		rls.RLLogInfo.AccountFound.Player.SetLastCheckOnline(true)
 
 		logger.Rlogger.Debug("Rocket League Player Account Online detected", slog.Any("Player", rls.RLLogInfo.AccountFound.AccountName()))
 		rls.EventManager.Notify(EVENT_ON_RL_PLAYER_DETECTED, rls.RLLogInfo.AccountFound)
@@ -198,7 +198,7 @@ func (rls *RLSupervisor) onRLClose() {
 	logger.FuncDebug()
 
 	if rls.RLLogInfo.AccountFound != nil {
-		rls.RLLogInfo.AccountFound.Player.LastCheckOnline = false
+		rls.RLLogInfo.AccountFound.Player.SetLastCheckOnline(false)
 	}
 
 	rls.resetMemory()
