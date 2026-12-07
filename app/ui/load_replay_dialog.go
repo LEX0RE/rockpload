@@ -9,6 +9,8 @@ import (
 
 	"github.com/LEX0RE/rockpload/app/tools"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/notify"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 )
 
 const EVENT_CLICK_LOAD_REPLAY_IN_GAME tools.EventType = "click_load_replay_in_game"
@@ -34,7 +36,7 @@ func (g *GUI) showLoadReplayInGameDialog() {
 
 	fileDialog := dialog.NewFileOpen(func(reader fyne.URIReadCloser, err error) {
 		if err != nil {
-			dialog.ShowError(err, g.window)
+			g.reportError("Load In Game", err)
 			return
 		}
 
@@ -83,7 +85,9 @@ func (g *GUI) showLoadReplayModeDialog(filePath string) {
 					sendBtn.Enable()
 
 					if err != nil {
-						resultLabel.SetText("Failed: " + err.Error() + "\n" + sent)
+						explained := usererr.Explain(err)
+						resultLabel.SetText("Failed: " + explained.Message + "\n" + explained.Fix)
+						g.notifier.Post(notify.FromError("Load In Game", err, notify.DisplayHistory))
 						return
 					}
 

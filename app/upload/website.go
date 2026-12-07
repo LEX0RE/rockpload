@@ -16,6 +16,7 @@ import (
 	"github.com/LEX0RE/rockpload/app/config"
 	"github.com/LEX0RE/rockpload/app/rocket_network"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 )
 
 type presignedStatusType string
@@ -59,7 +60,8 @@ func (w *Website) UploadReplay(filePath string, replayUpload ReplayUpload) error
 	}
 
 	if w.config.TokenStyle != config.NoToken && strings.TrimSpace(w.config.Token) == "" {
-		return fmt.Errorf("a token is required to upload to %s", w.config.Name)
+		return usererr.New(usererr.CodeStorageTokenMissing, "Token missing", w.config.Name+" needs a token to receive replays.",
+			"Copy your token from the website, paste it in Storage Settings → "+w.config.Name+", then click Test Ping.", nil)
 	}
 
 	if w.config.PingStyle != config.PingDisabled {
@@ -165,7 +167,7 @@ func (w *Website) uploadMultipart(filePath string, replayUpload ReplayUpload) er
 	case 409:
 		logger.Rlogger.Debug("Duplicate upload")
 	default:
-		return fmt.Errorf("Upload failed: %s\n%s", resp.Status, string(respBody))
+		return usererr.NewHTTPError(w.config.Name, resp, respBody)
 	}
 
 	return nil
@@ -188,9 +190,7 @@ func (w *Website) uploadPresignedSession(filePath string, replayUpload ReplayUpl
 		return err
 	}
 
-	w.logIngestion(session.FileID)
-
-	return nil
+	return w.checkIngestion(session.FileID)
 }
 
 func (w *Website) createUploadSession() (*presignedUploadSession, error) {
@@ -224,7 +224,7 @@ func (w *Website) createUploadSession() (*presignedUploadSession, error) {
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("failed to create upload session: %s\n%s", resp.Status, string(body))
+		return nil, usererr.NewHTTPError(w.config.Name, resp, body)
 	}
 
 	var session presignedUploadSession
@@ -269,7 +269,7 @@ func (w *Website) putReplay(uploadURL string, filePath string) error {
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("replay upload failed: %s\n%s", resp.Status, string(body))
+		return usererr.NewHTTPError(w.config.Name+" file storage", resp, body)
 	}
 
 	logger.Rlogger.Debug("Upload successful")
@@ -277,7 +277,7 @@ func (w *Website) putReplay(uploadURL string, filePath string) error {
 	return nil
 }
 
-func (w *Website) logIngestion(fileID string) {
+func (w *Website) checkIngestion(fileID string) error {
 	logger.FuncDebug()
 
 	for attempt := range presignedStatusAttempts {
@@ -300,15 +300,22 @@ func (w *Website) logIngestion(fileID string) {
 
 			logger.Rlogger.Error("Replay was rejected", slog.Any("fileId", fileID), slog.Any("reason", reason))
 
-			return
+			if reason == "" {
+				reason = "no reason given"
+			}
+
+			return usererr.New(usererr.CodeStorageRejected, "Replay refused", w.config.Name+" refused this replay: "+reason+".",
+				"This replay can't be added to "+w.config.Name+"; other replays are not affected. If you think it should work, report it to "+w.config.Name+" with the details.", nil)
 		case presignedStatusProcessed:
 			logger.Rlogger.Debug("Replay was processed", slog.Any("fileId", fileID))
 
-			return
+			return nil
 		}
 	}
 
 	logger.Rlogger.Debug("Replay is still being processed", slog.Any("fileId", fileID))
+
+	return nil
 }
 
 func (w *Website) uploadStatus(fileID string) (*presignedUploadStatus, error) {
@@ -336,7 +343,7 @@ func (w *Website) uploadStatus(fileID string) (*presignedUploadStatus, error) {
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("failed to read upload status: %s\n%s", resp.Status, string(body))
+		return nil, usererr.NewHTTPError(w.config.Name, resp, body)
 	}
 
 	var status presignedUploadStatus
@@ -390,7 +397,7 @@ func (w *Website) UploadLive(liveStats *rocket_network.LiveStats) error {
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("Live data upload failed: %s\n%s", resp.Status, string(respBody))
+		return usererr.NewHTTPError(w.config.Name, resp, respBody)
 	}
 
 	logger.Rlogger.Debug("Live data upload successful")
@@ -439,7 +446,7 @@ func (w *Website) pingRequiresOK() error {
 	}
 
 	body, _ := io.ReadAll(resp.Body)
-	return fmt.Errorf("Token is invalid: %s\n%s", resp.Status, string(body))
+	return usererr.NewHTTPError(w.config.Name, resp, body)
 }
 
 func (w *Website) GetConfig() *config.StorageConfig {
@@ -530,5 +537,5 @@ func (w *Website) pingNotFoundIsValid() error {
 
 	body, _ := io.ReadAll(resp.Body)
 
-	return fmt.Errorf("token is invalid: %s\n%s", resp.Status, string(body))
+	return usererr.NewHTTPError(w.config.Name, resp, body)
 }

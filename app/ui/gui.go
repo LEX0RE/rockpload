@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"image/color"
 	"io"
 	"log/slog"
@@ -20,6 +19,8 @@ import (
 	"github.com/LEX0RE/rockpload/app/rocket_network"
 	"github.com/LEX0RE/rockpload/app/tools"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/notify"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 	"github.com/LEX0RE/rockpload/app/upload"
 
 	"fyne.io/fyne/v2"
@@ -54,8 +55,15 @@ type GUI struct {
 	appConfig      *config.AppConfig
 	accountManager *manager.AccountManager
 	rlSupervisor   *manager.RLSupervisor
+	notifier       *notify.Center
+
+	notificationsBtn   *widget.Button
+	notificationsPopup *NotificationsPopup
+	banner             *NotificationBanner
 
 	loginBox           *fyne.Container
+	loginErrorLabel    *widget.Label
+	manualLoginHint    *widget.Label
 	connectingBox      *fyne.Container
 	connectingLabel    *widget.Label
 	retryConnectionBtn *widget.Button
@@ -80,28 +88,33 @@ type GUI struct {
 	Clipboard func() fyne.Clipboard
 }
 
-func NewGUI(window fyne.Window, version string, appConfig *config.AppConfig, accountManager *manager.AccountManager, rlSupervisor *manager.RLSupervisor, rlLocator *rlgame.Locator, bridgeStatus func() (string, bool), bridgePort func() int, clipboard func() fyne.Clipboard) (g *GUI, err error) {
+func NewGUI(window fyne.Window, version string, appConfig *config.AppConfig, accountManager *manager.AccountManager, rlSupervisor *manager.RLSupervisor, rlLocator *rlgame.Locator, bridgeStatus func() (string, bool), bridgePort func() int, clipboard func() fyne.Clipboard, notifier *notify.Center) (g *GUI, err error) {
 	logger.FuncDebug()
 	g = &GUI{
 		window:         window,
 		appConfig:      appConfig,
 		accountManager: accountManager,
 		rlSupervisor:   rlSupervisor,
+		notifier:       notifier,
 		EventManager:   tools.NewEventManager(),
 		Clipboard:      clipboard,
 	}
 
 	centeredLabel := container.NewCenter(widget.NewLabelWithStyle("Rockpload ("+version+")", fyne.TextAlignCenter, fyne.TextStyle{Bold: true}))
 
-	accountPopup := NewAccountSettingsPopup(NewPopup("Account Settings", g.window, appConfig, accountManager))
+	g.notificationsPopup = NewNotificationsPopup(g.newPopup("Notifications"), notifier)
+	g.notificationsBtn = widget.NewButtonWithIcon("", bellIcon, g.ShowNotifications)
+	g.notificationsBtn.Importance = widget.LowImportance
+
+	accountPopup := NewAccountSettingsPopup(g.newPopup("Account Settings"))
 	accountBtn := widget.NewButtonWithIcon("", theme.AccountIcon(), func() { accountPopup.Show() })
 	accountBtn.Importance = widget.LowImportance
 
-	StorageSettingsPopup := NewStorageSettingsPopup(NewPopup("Storage Settings", g.window, appConfig, accountManager), version, bridgePort)
+	StorageSettingsPopup := NewStorageSettingsPopup(g.newPopup("Storage Settings"), version, bridgePort)
 	storageSettingsBtn := widget.NewButtonWithIcon("", theme.StorageIcon(), func() { StorageSettingsPopup.Show() })
 	storageSettingsBtn.Importance = widget.LowImportance
 
-	behaviorSettingsPopup := NewBehaviorSettingPopup(NewPopup("Behavior Settings", g.window, appConfig, accountManager), rlLocator, bridgeStatus)
+	behaviorSettingsPopup := NewBehaviorSettingPopup(g.newPopup("Behavior Settings"), rlLocator, bridgeStatus)
 	settingsBtn := widget.NewButtonWithIcon("", theme.SettingsIcon(), func() { behaviorSettingsPopup.Show() })
 	settingsBtn.Importance = widget.LowImportance
 
@@ -110,9 +123,12 @@ func NewGUI(window fyne.Window, version string, appConfig *config.AppConfig, acc
 	g.rlDetectedLabel = container.NewStack(warningBackground, warningRLDetectedLabel)
 	g.rlDetectedLabel.Hide()
 
+	leftAlignedBtn := container.NewHBox(g.notificationsBtn, layout.NewSpacer())
 	rightAlignedBtn := container.NewHBox(layout.NewSpacer(), accountBtn, storageSettingsBtn, settingsBtn)
 
-	header := container.NewStack(centeredLabel, rightAlignedBtn)
+	g.banner = NewNotificationBanner(g.window, notifier, g.ShowNotifications)
+
+	header := container.NewStack(centeredLabel, leftAlignedBtn, rightAlignedBtn)
 
 	descriptionLabel := widget.NewLabel("This program will fetch your Rocket League match history and upload replays to any website you want.")
 	descriptionLabel.Wrapping = fyne.TextWrapWord
@@ -122,6 +138,7 @@ func NewGUI(window fyne.Window, version string, appConfig *config.AppConfig, acc
 		descriptionLabel,
 		widget.NewSeparator(),
 		g.rlDetectedLabel,
+		g.banner.Container,
 	)
 
 	g.createLoginUI()
@@ -132,7 +149,55 @@ func NewGUI(window fyne.Window, version string, appConfig *config.AppConfig, acc
 	g.window.SetContent(container.NewBorder(infoBox, nil, nil, nil, contentBox))
 	g.UpdateState()
 
+	notifier.EventManager.Subscribe(notify.EventPosted, tools.Listener{Mode: tools.ListenerUI, Callback: func(data any) {
+		if n, ok := data.(notify.Notification); ok && n.Display == notify.DisplayDialog {
+			ShowNotificationDialog(g.window, n)
+		}
+	}})
+
+	notifier.EventManager.Subscribe(notify.EventChanged, tools.Listener{Mode: tools.ListenerUI, Callback: func(any) {
+		g.refreshNotifications()
+	}})
+	g.refreshNotifications()
+
 	return g, nil
+}
+
+func (g *GUI) newPopup(title string) *Popup {
+	logger.FuncDebug()
+
+	p := NewPopup(title, g.window, g.appConfig, g.accountManager)
+	p.notifier = g.notifier
+
+	return p
+}
+
+func (g *GUI) ShowNotifications() {
+	logger.FuncDebug()
+
+	g.notificationsPopup.Show()
+}
+
+func (g *GUI) refreshNotifications() {
+	logger.FuncDebug()
+
+	g.banner.Update()
+
+	if unread := g.notifier.UnreadCount(); unread > 0 {
+		g.notificationsBtn.SetText(strconv.Itoa(unread))
+		g.notificationsBtn.Importance = widget.WarningImportance
+	} else {
+		g.notificationsBtn.SetText("")
+		g.notificationsBtn.Importance = widget.LowImportance
+	}
+
+	g.notificationsBtn.Refresh()
+}
+
+func (g *GUI) reportError(source string, err error) {
+	logger.FuncDebug()
+
+	reportError(g.window, g.notifier, source, err)
 }
 
 func (g *GUI) UpdateState() {
@@ -149,6 +214,7 @@ func (g *GUI) UpdateState() {
 	}
 
 	if selectedAccount != nil && selectedAccount.IsConnected() {
+		g.manualLoginHint.Hide()
 		g.loginBox.Hide()
 		g.connectingBox.Hide()
 		g.playerBox.Show()
@@ -204,15 +270,56 @@ func (g *GUI) UpdateState() {
 			g.loginBox.Show()
 		}
 
-		if state == rocket_network.AuthStateDisconnected && selectedAccount.Player.Auth.HasTokens() {
+		g.refreshLoginError(selectedAccount, state)
+
+		g.matchHistoryData = []matchHistoryRow{}
+		g.matchHistoryList.Refresh()
+	}
+}
+
+func (g *GUI) refreshLoginError(account *rocket_network.Account, state rocket_network.AuthState) {
+	logger.FuncDebug()
+
+	hasSavedLogin := state == rocket_network.AuthStateDisconnected && account.Player.Auth.HasTokens()
+	lastErr := account.Player.Auth.LastError()
+
+	if !hasSavedLogin || lastErr == nil || usererr.Is(lastErr, usererr.CodeLoginRequired) {
+		g.loginErrorLabel.Hide()
+
+		if hasSavedLogin {
 			g.retryConnectionBtn.Show()
 		} else {
 			g.retryConnectionBtn.Hide()
 		}
 
-		g.matchHistoryData = []matchHistoryRow{}
-		g.matchHistoryList.Refresh()
+		return
 	}
+
+	explained := usererr.Explain(lastErr)
+	g.loginErrorLabel.SetText("Couldn't reconnect " + account.AccountName() + ": " + explained.Message + "\n" + explained.Fix)
+	g.loginErrorLabel.Show()
+
+	switch explained.Code {
+	case usererr.CodeLoginExpired, usererr.CodeLoginActionRequired:
+		g.retryConnectionBtn.Hide()
+	default:
+		g.retryConnectionBtn.Show()
+	}
+}
+
+func (g *GUI) showManualLoginHint(reason error) {
+	logger.FuncDebug()
+
+	text := "A login page was opened in your browser. Log in, then copy the authorizationCode value it shows (without the quotes), paste it in the field above and click Connect."
+	if reason != nil {
+		explained := usererr.Explain(reason)
+		text = explained.Message + "\n" + text
+
+		g.notifier.Post(notify.Warning("Login", reason, notify.DisplayHistory))
+	}
+
+	g.manualLoginHint.SetText(text)
+	g.manualLoginHint.Show()
 }
 
 func (g *GUI) createLoginUI() {
@@ -263,7 +370,7 @@ func (g *GUI) createLoginUI() {
 		runBusy(AuthWithDeviceCodeBtn, "Waiting for authorization...", func() error {
 			deviceAuth, err := auth.GetDeviceCode()
 			if err != nil {
-				return fmt.Errorf("failed to get a device code: %w", err)
+				return err
 			}
 
 			fyne.Do(func() {
@@ -279,7 +386,9 @@ func (g *GUI) createLoginUI() {
 				return ctx.Err()
 			}
 
-			auth.OpenDeviceAuth()
+			if err := auth.OpenDeviceAuth(); err != nil {
+				fyne.Do(func() { g.reportError("Login", err) })
+			}
 
 			return auth.AuthenticateWithDeviceCode(ctx)
 		}, func(err error) {
@@ -293,7 +402,7 @@ func (g *GUI) createLoginUI() {
 
 			if err != nil && !errors.Is(err, context.Canceled) {
 				logger.Rlogger.Error("Authentication failed:", slog.Any("err", err))
-				dialog.ShowError(fmt.Errorf("authentication failed: %w", err), g.window)
+				g.reportError("Login", err)
 			}
 		})
 	})
@@ -313,9 +422,10 @@ func (g *GUI) createLoginUI() {
 		}, func(err error) {
 			if err != nil {
 				logger.Rlogger.Error("Authentication failed:", slog.Any("err", err))
-				dialog.ShowError(fmt.Errorf("authentication failed: %w", err), g.window)
+				g.reportError("Login", err)
 			} else {
 				g.tokenEntry.SetText("")
+				g.manualLoginHint.Hide()
 			}
 
 			g.tokenEntry.OnChanged(g.tokenEntry.Text)
@@ -336,22 +446,37 @@ func (g *GUI) createLoginUI() {
 	authStatus.Wrapping = fyne.TextWrapWord
 	authStatus.Hide()
 
+	g.manualLoginHint = widget.NewLabel("")
+	g.manualLoginHint.Wrapping = fyne.TextWrapWord
+	g.manualLoginHint.Importance = widget.HighImportance
+	g.manualLoginHint.Hide()
+
 	var LoginBtn *widget.Button
 	LoginBtn = widget.NewButton("Authenticate", func() {
 		auth := g.accountManager.GetSelected().Player.Auth
+		mobile := runtime.GOOS == "android" || runtime.GOOS == "ios"
 
-		if runtime.GOOS == "android" || runtime.GOOS == "ios" {
-			auth.OpenAuth()
-			return
+		g.manualLoginHint.Hide()
+		if !mobile {
+			authStatus.Show()
 		}
 
-		authStatus.Show()
+		var attempt rocket_network.AuthAttempt
 
-		runBusy(LoginBtn, "Waiting for login...", func() error {
-			auth.OpenAuth()
-			return nil
-		}, func(error) {
+		runBusy(LoginBtn, "Waiting for login...", func() (err error) {
+			attempt, err = auth.OpenAuth()
+			return err
+		}, func(err error) {
 			authStatus.Hide()
+
+			if attempt.Manual {
+				g.showManualLoginHint(attempt.Reason)
+			}
+
+			if err != nil && !errors.Is(err, context.Canceled) {
+				logger.Rlogger.Error("Authentication failed:", slog.Any("err", err))
+				g.reportError("Login", err)
+			}
 		})
 	})
 
@@ -376,21 +501,27 @@ func (g *GUI) createLoginUI() {
 
 		runBusy(g.retryConnectionBtn, "Connecting...", func() error {
 			if !selectedAccount.EnsureConnected() {
-				return fmt.Errorf("the saved login could not be used, authenticate again")
+				if err := selectedAccount.Player.Auth.LastError(); err != nil {
+					return err
+				}
+
+				return rocket_network.ErrNotLoggedIn
 			}
 
 			return nil
 		}, func(err error) {
-			if err != nil {
-				dialog.ShowError(err, g.window)
-			}
-
+			g.reportError("Login", err)
 			g.UpdateState()
 		})
 	})
 	g.retryConnectionBtn.Hide()
 
-	g.loginBox = container.NewVBox(deviceAuthBorder, authContainer, authStatus, ConnectBtn, g.retryConnectionBtn)
+	g.loginErrorLabel = widget.NewLabel("")
+	g.loginErrorLabel.Wrapping = fyne.TextWrapWord
+	g.loginErrorLabel.Importance = widget.WarningImportance
+	g.loginErrorLabel.Hide()
+
+	g.loginBox = container.NewVBox(g.loginErrorLabel, deviceAuthBorder, authContainer, authStatus, g.manualLoginHint, ConnectBtn, g.retryConnectionBtn)
 }
 
 func (g *GUI) createPlayerUI() {
@@ -520,7 +651,7 @@ func (g *GUI) showUploadReplayFileDialog() {
 
 	fileDialog := dialog.NewFileOpen(func(reader fyne.URIReadCloser, err error) {
 		if err != nil {
-			dialog.ShowError(err, g.window)
+			g.reportError("Upload File", err)
 			return
 		}
 
@@ -535,7 +666,7 @@ func (g *GUI) showUploadReplayFileDialog() {
 			if err != nil {
 				fyne.Do(func() {
 					g.SetUploadFileBusy(false)
-					dialog.ShowError(err, g.window)
+					g.reportError("Upload File", err)
 				})
 				return
 			}
@@ -610,15 +741,44 @@ func (g *GUI) UpdateUploadProgress(progress float64) {
 	}
 
 	if progress == -1 {
+		// The status text is set by SetUploadResult, once every account is done
 		g.uploadProgress.Hide()
-		g.uploadStatus.SetText("Last upload: " + time.Now().Format("2006-01-02 15:04:05"))
 		return
 	}
 
 	value := float64(max(0, min(progress, 1)))
 	g.uploadProgress.SetValue(value)
 	g.uploadProgress.Show()
-	g.uploadStatus.SetText("Uploading replays...")
+	g.setUploadStatus("Uploading replays...", widget.MediumImportance)
+}
+
+func (g *GUI) SetUploadResult(report *upload.UploadReport) {
+	logger.FuncDebug()
+
+	g.uploadProgress.Hide()
+
+	if report == nil {
+		g.setUploadStatus(g.lastUploadStatusText(), widget.MediumImportance)
+		return
+	}
+
+	if report.Skipped != nil {
+		g.setUploadStatus("Upload skipped: "+usererr.Explain(report.Skipped).Title, widget.WarningImportance)
+		return
+	}
+
+	text := "Last upload: " + time.Now().Format("2006-01-02 15:04:05")
+	if failed := report.Failed(); failed > 0 {
+		g.setUploadStatus(text+" ("+strconv.Itoa(failed)+" failed, see notifications)", widget.WarningImportance)
+		return
+	}
+
+	g.setUploadStatus(text, widget.MediumImportance)
+}
+
+func (g *GUI) setUploadStatus(text string, importance widget.Importance) {
+	g.uploadStatus.Importance = importance
+	g.uploadStatus.SetText(text)
 }
 
 func (g *GUI) SetUploadPreparing() {
@@ -630,7 +790,7 @@ func (g *GUI) SetUploadPreparing() {
 
 	g.uploadProgress.SetValue(0)
 	g.uploadProgress.Show()
-	g.uploadStatus.SetText("Refreshing match history...")
+	g.setUploadStatus("Refreshing match history...", widget.MediumImportance)
 	g.SetUploadRunning(true)
 }
 

@@ -21,6 +21,7 @@ type AppPaths struct {
 	UploadedCache         string
 	BrowserSession        string
 	LastCachedGameVersion string
+	NotificationHistory   string
 
 	AppLog string
 
@@ -60,6 +61,7 @@ func InitPaths(app fyne.App) {
 		UploadedCache:         filepath.Join(cacheDir, ".uploaded"),
 		BrowserSession:        filepath.Join(cacheDir, ".browser_session"),
 		LastCachedGameVersion: filepath.Join(cacheDir, "last_game_version.json"),
+		NotificationHistory:   filepath.Join(cacheDir, "notifications.json"),
 
 		AppLog: filepath.Join(logsDir, "rockpload.log"),
 

@@ -4,15 +4,20 @@ import (
 	_ "embed"
 	"log/slog"
 	"os"
+	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/LEX0RE/rockpload/app/bridge"
 	"github.com/LEX0RE/rockpload/app/config"
+	"github.com/LEX0RE/rockpload/app/constant"
 	"github.com/LEX0RE/rockpload/app/manager"
 	"github.com/LEX0RE/rockpload/app/rlgame"
 	"github.com/LEX0RE/rockpload/app/rocket_network"
 	"github.com/LEX0RE/rockpload/app/tools"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/notify"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 	"github.com/LEX0RE/rockpload/app/ui"
 	"github.com/LEX0RE/rockpload/app/upload"
 
@@ -33,6 +38,7 @@ type App struct {
 
 	appConfig *config.AppConfig
 	gui       *ui.GUI
+	notifier  *notify.Center
 
 	duplicateLock duplicateLock
 	version       string
@@ -42,6 +48,7 @@ type App struct {
 	startOnce        sync.Once
 	updateOffered    bool
 	windowHidden     bool
+	manualUpload     atomic.Bool
 
 	uploader       *upload.Uploader
 	statsApi       *rocket_network.StatsAPI
@@ -68,6 +75,9 @@ func NewApp(version string, app fyne.App) *App {
 
 	tools.ConfigureHTTPDefaults()
 	a.configureApp()
+
+	a.notifier = notify.NewCenter(constant.Paths.NotificationHistory)
+	a.notifier.EventManager.Subscribe(notify.EventPosted, tools.Listener{Mode: tools.ListenerUI, Callback: a.sendSystemNotification})
 
 	icon := fyne.NewStaticResource("logo.png", logoBytes)
 	a.app.SetIcon(icon)
@@ -139,8 +149,13 @@ func (a *App) start() {
 
 		go func() {
 			appConfig := config.NewAppConfig()
+			appConfig.OnSaveError = func(err error) {
+				a.notifier.Report("Settings", err, notify.DisplayBanner)
+			}
+
 			if err := appConfig.Load(a.app.Preferences()); err != nil {
 				logger.Rlogger.Error("Failed to load settings:", slog.Any("err", err))
+				a.notifier.Report("Settings", err, notify.DisplayBanner)
 			}
 
 			appConfig.BehaviorConfig.AutoStart.Bind(a.SetAutoStart)
@@ -183,7 +198,7 @@ func (a *App) initManager() {
 	}
 
 	var err error
-	a.gui, err = ui.NewGUI(a.window, a.version, a.appConfig, a.accountManager, a.rlSupervisor, a.rlLocator, a.bridgeStatus, a.bridgePort, a.app.Clipboard)
+	a.gui, err = ui.NewGUI(a.window, a.version, a.appConfig, a.accountManager, a.rlSupervisor, a.rlLocator, a.bridgeStatus, a.bridgePort, a.app.Clipboard, a.notifier)
 	if err != nil {
 		logger.Rlogger.Error("Failed to initialize GUI:", slog.Any("err", err))
 	}
@@ -196,7 +211,9 @@ func (a *App) initEvents() {
 	a.statsApi.PortsProvider = a.rlLocator.StatsAPIPorts
 	uploadLiveStatsEvent := []tools.EventType{"CountdownBegin", "PodiumStart", rocket_network.EventOvertimeStarted}
 	a.statsApi.EventManager.MultiSubscribe(uploadLiveStatsEvent, tools.Listener{Mode: tools.ListenerBackground, Callback: func(data any) {
-		a.uploader.UploadLiveStats(a.statsApi.LastInfo)
+		if err := a.uploader.UploadLiveStats(a.statsApi.LastInfo); err != nil {
+			a.notifier.Post(notify.Warning("Live Stats", err, notify.DisplayBanner))
+		}
 	}})
 
 	if a.supportsLocalStatsAPI() {
@@ -228,12 +245,8 @@ func (a *App) initEvents() {
 		a.gui.UpdateState()
 	}})
 
-	a.uploader.EventManager.Subscribe(upload.EventUploadStarted, tools.Listener{Mode: tools.ListenerSync, Callback: func(data any) {
-		a.accountManager.RefreshInfo()
-		a.appConfig.Save()
-	}})
-
 	a.gui.EventManager.Subscribe(ui.EVENT_CLICK_UPLOAD, tools.Listener{Mode: tools.ListenerBackground, Callback: func(data any) {
+		a.manualUpload.Store(true)
 		a.uploader.Run()
 	}})
 
@@ -261,6 +274,10 @@ func (a *App) initEvents() {
 
 	a.uploader.EventManager.Subscribe(upload.EventUploadCompleted, tools.Listener{Mode: tools.ListenerUI, Callback: func(data any) {
 		a.gui.SetUploadRunning(false)
+
+		report, _ := data.(*upload.UploadReport)
+		a.gui.SetUploadResult(report)
+		a.reportUpload(report, a.manualUpload.Swap(false))
 	}})
 
 	a.uploader.EventManager.Subscribe(upload.EventSingleUploadCompleted, tools.Listener{Mode: tools.ListenerUI, Callback: func(data any) {
@@ -272,7 +289,7 @@ func (a *App) initEvents() {
 		}
 
 		if err, ok := data.(error); ok {
-			dialog.ShowError(err, a.window)
+			a.notifier.Report("Upload File", err, notify.DisplayDialog)
 		}
 	}})
 
@@ -280,7 +297,7 @@ func (a *App) initEvents() {
 		a.gui.SetMatchUploading("")
 
 		if err, ok := data.(error); ok && err != nil {
-			dialog.ShowError(err, a.window)
+			a.notifier.Report("Upload Replay", err, notify.DisplayDialog)
 			return
 		}
 
@@ -302,7 +319,7 @@ func (a *App) initEvents() {
 				a.gui.SetFetchHistoryResult(gen, err)
 
 				if err != nil {
-					dialog.ShowError(err, a.window)
+					a.notifier.Report("Match history", err, notify.DisplayDialog)
 					return
 				}
 
@@ -349,7 +366,8 @@ func (a *App) initEvents() {
 		a.profileRefreshMu.Lock()
 		defer a.profileRefreshMu.Unlock()
 
-		a.accountManager.RefreshProfile()
+		a.notifier.ResolvePrefix("Login")
+		a.notifier.Report("Rocket League", a.accountManager.RefreshProfile(), notify.DisplayBanner)
 
 		if a.appConfig.BehaviorConfig.AutoUpload.Get() {
 			a.uploader.Stop()
@@ -368,6 +386,12 @@ func (a *App) initEvents() {
 	// A new Launch.log is written on each launch, the game could have been moved or installed elsewhere
 	a.rlSupervisor.EventManager.Subscribe(manager.EVENT_ON_RL_DETECTED, tools.Listener{Mode: tools.ListenerBackground, Callback: func(data any) {
 		a.rlLocator.Refresh()
+	}})
+
+	a.rlSupervisor.EventManager.Subscribe(manager.EVENT_ON_RL_WATCH_FAILED, tools.Listener{Mode: tools.ListenerBackground, Callback: func(data any) {
+		if err, ok := data.(error); ok {
+			a.notifier.Post(notify.Warning("Rocket League", err, notify.DisplayBanner))
+		}
 	}})
 
 	a.rlSupervisor.EventManager.Subscribe(manager.EVENT_ON_RL_CLOSED, tools.Listener{Mode: tools.ListenerBackground, Callback: func(data any) {
@@ -392,10 +416,13 @@ func (a *App) startManager() {
 
 	go func() {
 		a.accountManager.EnsureConnected()
+		a.reportSavedLoginFailures()
 
 		a.profileRefreshMu.Lock()
-		a.accountManager.RefreshProfile()
+		profileErr := a.accountManager.RefreshProfile()
 		a.profileRefreshMu.Unlock()
+
+		a.notifier.Report("Rocket League", profileErr, notify.DisplayBanner)
 
 		fyne.Do(a.gui.UpdateState)
 	}()
@@ -494,4 +521,85 @@ func (a *App) bridgeStatus() (string, bool) {
 	}
 
 	return a.bridge.StatusText()
+}
+
+func (a *App) reportSavedLoginFailures() {
+	logger.FuncDebug()
+
+	for _, ac := range a.accountManager.GetAll() {
+		if ac.IsConnected() || !ac.Player.Auth.HasTokens() {
+			continue
+		}
+
+		err := ac.Player.Auth.LastError()
+		if err == nil || usererr.Is(err, usererr.CodeLoginRequired) {
+			continue
+		}
+
+		a.notifier.Report("Login: "+ac.AccountName(), err, notify.DisplayBanner)
+	}
+}
+
+func (a *App) reportUpload(report *upload.UploadReport, manual bool) {
+	logger.FuncDebug()
+
+	if report == nil {
+		return
+	}
+
+	display := notify.DisplayBanner
+	if manual && (report.Skipped != nil || len(report.Failures) == 1) {
+		display = notify.DisplayDialog
+	}
+
+	if report.Skipped != nil {
+		if manual || !usererr.Is(report.Skipped, usererr.CodeBusy) {
+			a.notifier.Post(notify.Warning("Upload", report.Skipped, display))
+		}
+
+		return
+	}
+
+	if len(report.Failures) == 0 {
+		for _, prefix := range []string{"Upload", "Match history", "Replay download"} {
+			a.notifier.ResolvePrefix(prefix)
+		}
+
+		return
+	}
+
+	for _, failure := range report.Failures {
+		n := notify.FromError(uploadFailureSource(failure), failure.Err, display)
+		if failure.Count > 1 {
+			n.Message += " This happened for " + strconv.Itoa(failure.Count) + " replays."
+		}
+
+		a.notifier.Post(n)
+	}
+
+	if manual && len(report.Failures) > 1 {
+		a.gui.ShowNotifications()
+	}
+}
+
+func uploadFailureSource(failure *upload.UploadFailure) string {
+	switch failure.Kind {
+	case upload.FailureAccount:
+		return "Match history: " + failure.Name
+	case upload.FailureDownload:
+		return "Replay download"
+	default:
+		return "Upload to " + failure.Name
+	}
+}
+
+func (a *App) sendSystemNotification(data any) {
+	logger.FuncDebug()
+
+	n, ok := data.(notify.Notification)
+	if !ok || !a.windowHidden || n.Display != notify.DisplayBanner || n.Level == notify.LevelInfo || n.Count > 1 {
+		return
+	}
+
+	a.app.SendNotification(fyne.NewNotification("Rockpload: "+n.Title, n.Message))
 }

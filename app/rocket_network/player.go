@@ -10,9 +10,12 @@ import (
 	"sync/atomic"
 
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 
 	"github.com/dank/rlapi"
 )
+
+var ErrBusy = usererr.New(usererr.CodeBusy, "Already running", "This account is already being refreshed.", "Wait a few seconds, then try again.", nil)
 
 type PlayerList []*Player
 
@@ -153,7 +156,7 @@ func (p *Player) GetInfo(psyNet *rlapi.PsyNet) (err error) {
 
 	if !p.rpcMu.TryLock() {
 		logger.Rlogger.Debug("Duplicate request at the same time, skipping")
-		return
+		return ErrBusy
 	}
 	defer p.rpcMu.Unlock()
 
@@ -215,7 +218,7 @@ func (p *Player) UpdateProfile(psyNet *rlapi.PsyNet) (err error) {
 
 	if !p.rpcMu.TryLock() {
 		logger.Rlogger.Debug("Duplicate request at the same time, skipping")
-		return
+		return ErrBusy
 	}
 	defer p.rpcMu.Unlock()
 

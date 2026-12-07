@@ -4,6 +4,7 @@ import (
 	"github.com/LEX0RE/rockpload/app/config"
 	"github.com/LEX0RE/rockpload/app/manager"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/notify"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -20,6 +21,7 @@ type Popup struct {
 
 	appConfig      *config.AppConfig
 	accountManager *manager.AccountManager
+	notifier       *notify.Center
 }
 
 func NewPopup(title string, parentWindow fyne.Window, appConfig *config.AppConfig, accountManager *manager.AccountManager) *Popup {
@@ -69,4 +71,34 @@ func (p *Popup) Show() {
 func (p *Popup) Hide() {
 	logger.FuncDebug()
 	p.popup.Hide()
+}
+
+func (p *Popup) child(title string) *Popup {
+	logger.FuncDebug()
+
+	c := NewPopup(title, p.parentWindow, p.appConfig, p.accountManager)
+	c.notifier = p.notifier
+
+	return c
+}
+
+func (p *Popup) reportError(source string, err error) {
+	logger.FuncDebug()
+
+	reportError(p.parentWindow, p.notifier, source, err)
+}
+
+func reportError(window fyne.Window, center *notify.Center, source string, err error) {
+	logger.FuncDebug()
+
+	if err == nil {
+		return
+	}
+
+	if center == nil {
+		ShowNotificationDialog(window, notify.FromError(source, err, notify.DisplayDialog))
+		return
+	}
+
+	center.Report(source, err, notify.DisplayDialog)
 }

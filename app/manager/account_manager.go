@@ -3,11 +3,13 @@ package manager
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/LEX0RE/rockpload/app/rocket_network"
 	"github.com/LEX0RE/rockpload/app/tools"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 	"github.com/dank/rlapi"
 )
 
@@ -31,6 +34,17 @@ const (
 )
 
 var gameVersionClient = &http.Client{Timeout: gameVersionServiceTimeout}
+
+type AccountError struct {
+	Account string
+	Err     error
+}
+
+type RefreshReport struct {
+	Refreshed     []string
+	SkippedOnline []string
+	Failed        []AccountError
+}
 
 type AccountManager struct {
 	appConfig *config.AppConfig
@@ -307,24 +321,50 @@ func (am *AccountManager) RefreshMatchHistory(ac *rocket_network.Account) error 
 	return nil
 }
 
-func (am *AccountManager) RefreshInfo() {
+func (am *AccountManager) RefreshInfo() RefreshReport {
 	logger.FuncDebug()
 
+	var report RefreshReport
+
 	uploadActiveMap := am.uploadStatusMap()
-	for _, ac := range am.appConfig.AccountSettings.Get() {
-		if !uploadActiveMap[ac.Id()] {
+	for _, ac := range am.GetAll() {
+		active, known := uploadActiveMap[ac.Id()]
+		if !known {
+			if !ac.IsUnused() && ac.Player.Auth.HasTokens() {
+				err := ac.Player.Auth.LastError()
+				if err == nil {
+					err = rocket_network.ErrNotLoggedIn
+				}
+
+				report.Failed = append(report.Failed, AccountError{Account: ac.AccountName(), Err: err})
+			}
+
+			continue
+		}
+
+		if !active {
+			report.SkippedOnline = append(report.SkippedOnline, ac.AccountName())
 			continue
 		}
 
 		_, err := tryRotatingPsyNet(am, func(psyNet *rlapi.PsyNet) (struct{}, error) {
 			return struct{}{}, ac.Player.GetInfo(psyNet)
 		})
-		if err != nil {
+
+		switch {
+		case errors.Is(err, rocket_network.ErrBusy):
+			report.Refreshed = append(report.Refreshed, ac.AccountName())
+			continue
+		case err != nil:
+			report.Failed = append(report.Failed, AccountError{Account: ac.AccountName(), Err: err})
 			continue
 		}
 
+		report.Refreshed = append(report.Refreshed, ac.AccountName())
 		am.recordKnownPlaylists(ac.Player.Matches())
 	}
+
+	return report
 }
 
 func (am *AccountManager) recordKnownPlaylists(matchHistory []rlapi.MatchEntry) {
@@ -376,21 +416,44 @@ func (am *AccountManager) mergeKnownPlaylistIDs(ids []int) {
 	am.appConfig.BehaviorConfig.KnownPlaylists.Set(known)
 }
 
-func (am *AccountManager) RefreshProfile() {
+func (am *AccountManager) RefreshProfile() error {
 	logger.FuncDebug()
 
 	unusedAccount := am.GetUnused()
 	if unusedAccount != nil || am.appConfig.BehaviorConfig.NoUploadOnline.Get() {
 		if unusedAccount != nil {
-			am.onlineStatusFromAccount(unusedAccount)
+			_, err := am.onlineStatusFromAccount(unusedAccount)
+			return accountError(unusedAccount, err)
 		}
-	} else {
-		for _, ac := range am.appConfig.AccountSettings.Get() {
-			tryRotatingPsyNet(am, func(psyNet *rlapi.PsyNet) (struct{}, error) {
-				return struct{}{}, ac.Player.UpdateProfile(psyNet)
-			})
-		}
+
+		return nil
 	}
+
+	var errs []error
+	for _, ac := range am.GetAll() {
+		if !ac.IsConnected() {
+			continue
+		}
+
+		_, err := tryRotatingPsyNet(am, func(psyNet *rlapi.PsyNet) (struct{}, error) {
+			return struct{}{}, ac.Player.UpdateProfile(psyNet)
+		})
+		if errors.Is(err, rocket_network.ErrBusy) {
+			continue
+		}
+
+		errs = append(errs, accountError(ac, err))
+	}
+
+	return errors.Join(errs...)
+}
+
+func accountError(ac *rocket_network.Account, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return fmt.Errorf("%s: %w", ac.AccountName(), err)
 }
 
 func (am *AccountManager) AddPsyNetVersion(rlVersionInfo RLVersionInfo) {
@@ -460,7 +523,9 @@ func (am *AccountManager) uploadStatusMap() map[int]bool {
 	if am.appConfig.BehaviorConfig.NoUploadOnline.Get() {
 		unusedAccount := am.GetUnused()
 		if unusedAccount != nil {
-			am.onlineStatusFromAccount(unusedAccount)
+			if _, err := am.onlineStatusFromAccount(unusedAccount); err != nil {
+				logger.Rlogger.Warn("Failed to check the online status with the unused account", slog.Any("err", err))
+			}
 		}
 
 		for pid := range uploadActiveMap {
@@ -476,13 +541,13 @@ func (am *AccountManager) uploadStatusMap() map[int]bool {
 	return uploadActiveMap
 }
 
-func (am *AccountManager) onlineStatusFromAccount(account *rocket_network.Account) map[rlapi.PlayerID]bool {
+func (am *AccountManager) onlineStatusFromAccount(account *rocket_network.Account) (map[rlapi.PlayerID]bool, error) {
 	logger.FuncDebug()
 
 	onlineStatus := make(map[rlapi.PlayerID]bool)
 	if account == nil || account.Player == nil {
 		logger.Rlogger.Debug("Invalid Account for getting Online Status", slog.Any("Account", account))
-		return onlineStatus
+		return onlineStatus, nil
 	}
 
 	logger.Rlogger.Debug("Account is being used to get Online Status", slog.Any("Account", account.AccountName()))
@@ -492,7 +557,7 @@ func (am *AccountManager) onlineStatusFromAccount(account *rocket_network.Accoun
 		playerList = append(playerList, ac.Player)
 	}
 
-	profiles, _ := tryRotatingPsyNet(am, func(psyNet *rlapi.PsyNet) ([]rlapi.PlayerData, error) {
+	profiles, err := tryRotatingPsyNet(am, func(psyNet *rlapi.PsyNet) ([]rlapi.PlayerData, error) {
 		return account.Player.GetProfiles(psyNet, rocket_network.PlayerList(playerList).ToPlayerIDs())
 	})
 	for _, player := range playerList {
@@ -512,7 +577,7 @@ func (am *AccountManager) onlineStatusFromAccount(account *rocket_network.Accoun
 		}
 	}
 
-	return onlineStatus
+	return onlineStatus, err
 }
 
 // tryRotatingPsyNet can run from several goroutines: the requests run without the lock, only the list changes take it
@@ -530,6 +595,10 @@ func tryRotatingPsyNet[T any](am *AccountManager, request func(*rlapi.PsyNet) (T
 		if err == nil {
 			am.updateLastWorkingPsyNet(currPsyNet)
 			return result, nil
+		}
+
+		if !isPsyNetVersionError(err) {
+			return result, err
 		}
 
 		if attempts < 2 {
@@ -554,6 +623,19 @@ func tryRotatingPsyNet[T any](am *AccountManager, request func(*rlapi.PsyNet) (T
 
 	logger.Rlogger.Info("Error with current PsyNet and no other PsyNet version found")
 	return result, err
+}
+
+func isPsyNetVersionError(err error) bool {
+	if errors.Is(err, rocket_network.ErrBusy) {
+		return false
+	}
+
+	var userErr *usererr.Error
+	if errors.As(err, &userErr) && strings.HasPrefix(string(userErr.Code), "login.") {
+		return false
+	}
+
+	return true
 }
 
 func (am *AccountManager) psyNetCount() int {
