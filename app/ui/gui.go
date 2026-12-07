@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"image/color"
 	"io"
@@ -54,6 +56,7 @@ type GUI struct {
 	rlSupervisor   *manager.RLSupervisor
 
 	loginBox           *fyne.Container
+	connectingBox      *fyne.Container
 	connectingLabel    *widget.Label
 	retryConnectionBtn *widget.Button
 	playerBox          *fyne.Container
@@ -64,6 +67,9 @@ type GUI struct {
 	matchHistoryList   *widget.List
 	fetchHistoryBtn    *widget.Button
 	fetchHistoryGen    int
+	uploadBtn          *widget.Button
+	uploadFileBtn      *widget.Button
+	uploadingMatchGUID string
 	uploadStatus       *widget.Label
 	uploadProgress     *widget.ProgressBar
 	rlDetectedLabel    *fyne.Container
@@ -121,7 +127,7 @@ func NewGUI(window fyne.Window, version string, appConfig *config.AppConfig, acc
 	g.createLoginUI()
 	g.createPlayerUI()
 
-	contentBox := container.NewBorder(g.loginBox, nil, nil, nil, g.playerBox)
+	contentBox := container.NewBorder(container.NewVBox(g.connectingBox, g.loginBox), nil, nil, nil, g.playerBox)
 
 	g.window.SetContent(container.NewBorder(infoBox, nil, nil, nil, contentBox))
 	g.UpdateState()
@@ -144,6 +150,7 @@ func (g *GUI) UpdateState() {
 
 	if selectedAccount != nil && selectedAccount.IsConnected() {
 		g.loginBox.Hide()
+		g.connectingBox.Hide()
 		g.playerBox.Show()
 
 		if selectedAccount.Player.IsLastCheckOnline() && g.appConfig.BehaviorConfig.NoUploadOnline.Get() {
@@ -180,7 +187,6 @@ func (g *GUI) UpdateState() {
 			g.matchHistoryList.Refresh()
 		}
 	} else {
-		g.loginBox.Show()
 		g.playerBox.Hide()
 
 		if g.rlConnectedWarning != nil {
@@ -191,9 +197,11 @@ func (g *GUI) UpdateState() {
 
 		if state == rocket_network.AuthStateConnecting {
 			g.connectingLabel.SetText("Connecting to " + selectedAccount.AccountName() + "...")
-			g.connectingLabel.Show()
+			g.loginBox.Hide()
+			g.connectingBox.Show()
 		} else {
-			g.connectingLabel.Hide()
+			g.connectingBox.Hide()
+			g.loginBox.Show()
 		}
 
 		if state == rocket_network.AuthStateDisconnected && selectedAccount.Player.Auth.HasTokens() {
@@ -211,7 +219,8 @@ func (g *GUI) createLoginUI() {
 	logger.FuncDebug()
 
 	g.connectingLabel = widget.NewLabelWithStyle("", fyne.TextAlignCenter, fyne.TextStyle{Italic: true})
-	g.connectingLabel.Hide()
+	g.connectingBox = container.NewVBox(g.connectingLabel, widget.NewProgressBarInfinite())
+	g.connectingBox.Hide()
 
 	// Auth with device code
 	deviceCodeEntry := widget.NewEntry()
@@ -227,9 +236,29 @@ func (g *GUI) createLoginUI() {
 	})
 	copyBtn.Hide()
 
+	var cancelDeviceAuth context.CancelFunc
+
+	var cancelDeviceBtn *widget.Button
+	cancelDeviceBtn = widget.NewButtonWithIcon("Cancel", theme.CancelIcon(), func() {
+		if cancelDeviceAuth != nil {
+			cancelDeviceAuth()
+		}
+
+		cancelDeviceBtn.Disable()
+		cancelDeviceBtn.SetText("Cancelling...")
+	})
+	cancelDeviceBtn.Hide()
+
 	var AuthWithDeviceCodeBtn *widget.Button
 	AuthWithDeviceCodeBtn = widget.NewButton("Temporary Authenticate", func() {
 		auth := g.accountManager.GetSelected().Player.Auth
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancelDeviceAuth = cancel
+
+		cancelDeviceBtn.SetText("Cancel")
+		cancelDeviceBtn.Enable()
+		cancelDeviceBtn.Show()
 
 		runBusy(AuthWithDeviceCodeBtn, "Waiting for authorization...", func() error {
 			deviceAuth, err := auth.GetDeviceCode()
@@ -244,22 +273,31 @@ func (g *GUI) createLoginUI() {
 				copyBtn.Show()
 			})
 
-			time.Sleep(waitBeforeOpenBrowser)
+			select {
+			case <-time.After(waitBeforeOpenBrowser):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+
 			auth.OpenDeviceAuth()
 
-			return auth.AuthenticateWithDeviceCode()
+			return auth.AuthenticateWithDeviceCode(ctx)
 		}, func(err error) {
+			cancel()
+			cancelDeviceAuth = nil
+
 			deviceUserCode = ""
 			deviceCodeEntry.Hide()
 			copyBtn.Hide()
+			cancelDeviceBtn.Hide()
 
-			if err != nil {
+			if err != nil && !errors.Is(err, context.Canceled) {
 				logger.Rlogger.Error("Authentication failed:", slog.Any("err", err))
 				dialog.ShowError(fmt.Errorf("authentication failed: %w", err), g.window)
 			}
 		})
 	})
-	deviceAuthBorder := container.NewBorder(nil, nil, AuthWithDeviceCodeBtn, copyBtn, deviceCodeEntry)
+	deviceAuthBorder := container.NewBorder(nil, nil, AuthWithDeviceCodeBtn, container.NewHBox(copyBtn, cancelDeviceBtn), deviceCodeEntry)
 
 	// Auth with Auth Code
 	g.tokenEntry = widget.NewPasswordEntry()
@@ -352,7 +390,7 @@ func (g *GUI) createLoginUI() {
 	})
 	g.retryConnectionBtn.Hide()
 
-	g.loginBox = container.NewVBox(g.connectingLabel, deviceAuthBorder, authContainer, authStatus, ConnectBtn, g.retryConnectionBtn)
+	g.loginBox = container.NewVBox(deviceAuthBorder, authContainer, authStatus, ConnectBtn, g.retryConnectionBtn)
 }
 
 func (g *GUI) createPlayerUI() {
@@ -402,6 +440,18 @@ func (g *GUI) createPlayerUI() {
 				uploadedIcon.Hide()
 			}
 
+			if g.uploadingMatchGUID == data.matchGUID {
+				rowUploadBtn.SetIcon(theme.ViewRefreshIcon())
+			} else {
+				rowUploadBtn.SetIcon(theme.UploadIcon())
+			}
+
+			if g.uploadingMatchGUID != "" {
+				rowUploadBtn.Disable()
+			} else {
+				rowUploadBtn.Enable()
+			}
+
 			rowUploadBtn.OnTapped = func() {
 				g.EventManager.Notify(EVENT_CLICK_UPLOAD_MATCH, data.matchGUID)
 			}
@@ -412,11 +462,11 @@ func (g *GUI) createPlayerUI() {
 		g.EventManager.Notify(EVENT_CLICK_FETCH_HISTORY, nil)
 	})
 
-	uploadBtn := widget.NewButton("Upload Now", func() {
+	g.uploadBtn = widget.NewButton("Upload Now", func() {
 		g.EventManager.Notify(EVENT_CLICK_UPLOAD, nil)
 	})
 
-	uploadFileBtn := widget.NewButton("Upload File", func() {
+	g.uploadFileBtn = widget.NewButton("Upload File", func() {
 		g.showUploadReplayFileDialog()
 	})
 
@@ -440,11 +490,11 @@ func (g *GUI) createPlayerUI() {
 
 	var connectionContainer *fyne.Container
 	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
-		buttonContainer := container.New(NewCenterWrapLayout(), disconnectBtn, uploadFileBtn, uploadBtn)
+		buttonContainer := container.New(NewCenterWrapLayout(), disconnectBtn, g.uploadFileBtn, g.uploadBtn)
 		connectionContainer = container.NewBorder(nil, buttonContainer, g.connectedLabel, nil, nil)
 	} else {
 		loadInGameBtn := widget.NewButton("Load In Game", g.showLoadReplayInGameDialog)
-		rightButtons := container.NewHBox(loadInGameBtn, uploadFileBtn, uploadBtn)
+		rightButtons := container.NewHBox(loadInGameBtn, g.uploadFileBtn, g.uploadBtn)
 		buttonContainer := container.NewBorder(nil, nil, disconnectBtn, rightButtons)
 		connectionContainer = container.NewBorder(nil, nil, g.connectedLabel, buttonContainer, nil)
 	}
@@ -477,28 +527,79 @@ func (g *GUI) showUploadReplayFileDialog() {
 		if reader == nil {
 			return
 		}
-		defer reader.Close()
 
-		tmpFile, err := os.CreateTemp("", "*.replay")
-		if err != nil {
-			dialog.ShowError(err, g.window)
-			return
-		}
-		tmpPath := tmpFile.Name()
+		g.SetUploadFileBusy(true)
 
-		_, err = io.Copy(tmpFile, reader)
-		tmpFile.Close()
-		if err != nil {
-			os.Remove(tmpPath)
-			dialog.ShowError(err, g.window)
-			return
-		}
+		go func() {
+			tmpPath, err := copyToTempReplay(reader)
+			if err != nil {
+				fyne.Do(func() {
+					g.SetUploadFileBusy(false)
+					dialog.ShowError(err, g.window)
+				})
+				return
+			}
 
-		g.EventManager.Notify(EVENT_CLICK_UPLOAD_FILE, tmpPath)
+			g.EventManager.Notify(EVENT_CLICK_UPLOAD_FILE, tmpPath)
+		}()
 	}, g.window)
 
 	fileDialog.SetFilter(storage.NewExtensionFileFilter([]string{".replay"}))
 	fileDialog.Show()
+}
+
+func copyToTempReplay(reader fyne.URIReadCloser) (string, error) {
+	logger.FuncDebug()
+
+	defer reader.Close()
+
+	tmpFile, err := os.CreateTemp("", "*.replay")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmpFile.Name()
+
+	_, err = io.Copy(tmpFile, reader)
+	tmpFile.Close()
+	if err != nil {
+		os.Remove(tmpPath)
+		return "", err
+	}
+
+	return tmpPath, nil
+}
+
+func (g *GUI) SetUploadFileBusy(busy bool) {
+	logger.FuncDebug()
+
+	if busy {
+		g.uploadFileBtn.Disable()
+		g.uploadFileBtn.SetText("Uploading file...")
+		return
+	}
+
+	g.uploadFileBtn.SetText("Upload File")
+	g.uploadFileBtn.Enable()
+}
+
+func (g *GUI) SetUploadRunning(running bool) {
+	logger.FuncDebug()
+
+	if running {
+		g.uploadBtn.Disable()
+		g.uploadBtn.SetText("Uploading...")
+		return
+	}
+
+	g.uploadBtn.SetText("Upload Now")
+	g.uploadBtn.Enable()
+}
+
+func (g *GUI) SetMatchUploading(matchGUID string) {
+	logger.FuncDebug()
+
+	g.uploadingMatchGUID = matchGUID
+	g.matchHistoryList.Refresh()
 }
 
 func (g *GUI) UpdateUploadProgress(progress float64) {
@@ -530,6 +631,7 @@ func (g *GUI) SetUploadPreparing() {
 	g.uploadProgress.SetValue(0)
 	g.uploadProgress.Show()
 	g.uploadStatus.SetText("Refreshing match history...")
+	g.SetUploadRunning(true)
 }
 
 func (g *GUI) SetFetchHistoryBusy() int {

@@ -40,6 +40,8 @@ type AccountManager struct {
 	lastWorkingPsynet *rlapi.PsyNet
 	buildSecret       string
 
+	playlistMu sync.Mutex
+
 	EventManager *tools.EventManager
 }
 
@@ -158,7 +160,7 @@ func (am *AccountManager) GetUnused() *rocket_network.Account {
 	logger.FuncDebug()
 
 	for _, ac := range am.appConfig.AccountSettings.Get() {
-		if ac.IsUnused {
+		if ac.IsUnused() {
 			return ac
 		}
 	}
@@ -183,15 +185,15 @@ func (am *AccountManager) SetUnused(accountId int) {
 	logger.FuncDebug()
 
 	for _, ac := range am.appConfig.AccountSettings.Get() {
-		if ac.IsUnused {
+		if ac.IsUnused() {
 			ac.Player.SetLastCheckOnline(false)
 		}
 
-		ac.IsUnused = false
+		ac.SetUnused(false)
 	}
 
 	if _, ok := am.appConfig.AccountSettings.Get()[accountId]; ok {
-		am.appConfig.AccountSettings.Get()[accountId].IsUnused = true
+		am.appConfig.AccountSettings.Get()[accountId].SetUnused(true)
 	}
 
 	nextUnused := am.GetUnused()
@@ -209,7 +211,7 @@ func (am *AccountManager) GetActives() []*rocket_network.Account {
 
 	actives := make([]*rocket_network.Account, 0, len(am.appConfig.AccountSettings.Get()))
 	for _, ac := range am.appConfig.AccountSettings.Get() {
-		if ac.IsUnused || !ac.Player.IsAuthenticated() {
+		if ac.IsUnused() || !ac.Player.IsAuthenticated() {
 			continue
 		}
 
@@ -345,7 +347,10 @@ func (am *AccountManager) seedKnownPlaylists() {
 func (am *AccountManager) mergeKnownPlaylistIDs(ids []int) {
 	logger.FuncDebug()
 
-	known := am.appConfig.BehaviorConfig.KnownPlaylists.Get()
+	am.playlistMu.Lock()
+	defer am.playlistMu.Unlock()
+
+	known := slices.Clone(am.appConfig.BehaviorConfig.KnownPlaylists.Get())
 
 	knownSet := make(map[int]bool, len(known))
 	for _, entry := range known {

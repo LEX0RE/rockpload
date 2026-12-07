@@ -1,6 +1,7 @@
 package rocket_network
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -183,29 +184,41 @@ func (a *Auth) AuthenticateWithAuthCode(authCode string) (err error) {
 	return nil
 }
 
-func (a *Auth) AuthenticateWithDeviceCode() (err error) {
+func (a *Auth) AuthenticateWithDeviceCode(ctx context.Context) error {
 	logger.FuncDebug()
 
-	var eosToken *rlapi.EOSTokenResponse
-
-	for range a.deviceAuth.ExpiresIn / a.deviceAuth.Interval {
-		eosToken, err = a.egs.WaitForDeviceAuthorization(a.deviceAuth)
-		if err == nil {
-			break
-		}
-
-		time.Sleep(time.Duration(a.deviceAuth.Interval) * time.Second)
+	if a.deviceAuth == nil {
+		return fmt.Errorf("no device code, get one first")
 	}
 
-	if err != nil {
-		a.logger.Error("Failed to authenticate with refresh token", slog.Any("err", err))
-		return err
-	} else {
+	device := *a.deviceAuth
+	interval := max(device.Interval, 1)
+	deadline := time.Now().Add(time.Duration(device.ExpiresIn) * time.Second)
+
+	singlePoll := device
+	singlePoll.Interval = interval
+	singlePoll.ExpiresIn = interval
+
+	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		eosToken, err := a.egs.WaitForDeviceAuthorization(&singlePoll)
+		if err != nil {
+			continue
+		}
+
 		a.setEOSToken(eosToken)
 		AuthEventManager.Notify(EventUserAuthenticated, nil)
 
 		return nil
 	}
+
+	err := fmt.Errorf("the device code expired before it was authorized")
+	a.logger.Error("Failed to authenticate with device code", slog.Any("err", err))
+
+	return err
 }
 
 func (a *Auth) GetDeviceCode() (deviceAuth *rlapi.DeviceAuthResponse, err error) {

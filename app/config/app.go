@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -17,6 +18,8 @@ type AppConfig struct {
 	BehaviorConfig  BehaviorConfig
 	StorageSettings Setting[storageListConfig]
 	AccountSettings Setting[AccountMapConfig]
+
+	saveMu sync.Mutex
 }
 
 func NewAppConfig() *AppConfig {
@@ -145,16 +148,40 @@ func (a *AppConfig) Save() error {
 func (a *AppConfig) save(files settingsFile) error {
 	logger.FuncDebug()
 
-	restoreSecretSettings, secretErr := a.saveSecretSettings(files&(accountFile|storageFile) != 0)
-	defer restoreSecretSettings()
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
 
-	accountErr, storageErr, behaviorErr := a.savePublicSettings(files)
+	snapshot := a.snapshot()
+
+	secretsOnly := &AppConfig{StorageSettings: snapshot.StorageSettings}
+	_, secretErr := secretsOnly.saveSecretSettings(files&(accountFile|storageFile) != 0)
+
+	accountErr, storageErr, behaviorErr := snapshot.savePublicSettings(files)
 
 	if accountErr == nil && storageErr == nil && behaviorErr == nil && secretErr == nil {
 		return nil
 	}
 
 	return errors.New("Failed to save settings: " + errors.Join(accountErr, storageErr, behaviorErr, secretErr).Error())
+}
+
+func (a *AppConfig) snapshot() *AppConfig {
+	logger.FuncDebug()
+
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
+
+	storages := make(storageListConfig, 0, len(a.StorageSettings.value))
+	for _, storage := range a.StorageSettings.value {
+		storageCopy := *storage
+		storages = append(storages, &storageCopy)
+	}
+
+	return &AppConfig{
+		BehaviorConfig:  a.BehaviorConfig,
+		StorageSettings: Setting[storageListConfig]{value: storages},
+		AccountSettings: Setting[AccountMapConfig]{value: a.AccountSettings.value},
+	}
 }
 
 func (a *AppConfig) savePublicSettings(files settingsFile) (accountErr error, storageErr error, behaviorErr error) {

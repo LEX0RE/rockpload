@@ -1218,14 +1218,12 @@ func (wsp *StorageSettingsPopup) onSaveBtn() {
 	}
 
 	storages := wsp.appConfig.StorageSettings.Get()
-	selectedIndex = min(selectedIndex, len(storages)-1)
-	site := storages[selectedIndex]
+	site := storages[min(selectedIndex, len(storages)-1)]
 
 	cfg := wsp.formToConfig()
 
 	if cfg.PingStyle == config.PingDisabled {
-		*site = cfg
-		wsp.persistSave(selectedIndex)
+		wsp.persistSave(site, cfg)
 		return
 	}
 
@@ -1247,23 +1245,30 @@ func (wsp *StorageSettingsPopup) onSaveBtn() {
 						return
 					}
 
-					*site = cfg
-					wsp.persistSave(selectedIndex)
+					wsp.persistSave(site, cfg)
 				}, wsp.parentWindow)
 			return
 		}
 
-		*site = cfg
-		wsp.persistSave(selectedIndex)
+		wsp.persistSave(site, cfg)
 	})
 }
 
-func (wsp *StorageSettingsPopup) persistSave(selectedIndex int) {
+func (wsp *StorageSettingsPopup) persistSave(site *config.StorageConfig, cfg config.StorageConfig) {
 	logger.FuncDebug()
 
-	storages := wsp.appConfig.StorageSettings.Get()
+	storages := slices.Clone(wsp.appConfig.StorageSettings.Get())
+
+	index := slices.Index(storages, site)
+	if index == -1 {
+		dialog.ShowInformation("Storage removed", "This storage was removed, the changes were not saved.", wsp.parentWindow)
+		return
+	}
+
+	storages[index] = &cfg
+
 	wsp.appConfig.StorageSettings.Set(storages)
-	wsp.currentWebsite = *storages[min(selectedIndex, len(storages)-1)]
+	wsp.currentWebsite = cfg
 
 	wsp.reload()
 	wsp.savedForm = wsp.formToConfig()
@@ -1297,7 +1302,7 @@ func (wsp *StorageSettingsPopup) onAddStorageBtn() {
 				URIParams:       make(map[string]string),
 			}
 
-			storages := wsp.appConfig.StorageSettings.Get()
+			storages := slices.Clone(wsp.appConfig.StorageSettings.Get())
 
 			for _, StorageConfig := range storages {
 				if StorageConfig.Name == newSite.Name {
@@ -1385,7 +1390,7 @@ func (wsp *StorageSettingsPopup) onImportStorageBtn() {
 			return
 		}
 
-		storages := wsp.appConfig.StorageSettings.Get()
+		storages := slices.Clone(wsp.appConfig.StorageSettings.Get())
 
 		added, updated := 0, 0
 		for _, importedSite := range imported {
@@ -1435,7 +1440,7 @@ func (wsp *StorageSettingsPopup) onDeleteStorageBtn() {
 
 	dialog.ShowConfirm("Delete", "Are you sure you want to delete the storage '"+storageToDelete.Name+"' ?", func(confirmed bool) {
 		if confirmed {
-			storages = append(storages[:selectedIndex], storages[selectedIndex+1:]...)
+			storages = slices.Delete(slices.Clone(storages), selectedIndex, selectedIndex+1)
 
 			wsp.appConfig.StorageSettings.Set(storages)
 

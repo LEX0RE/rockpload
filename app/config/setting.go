@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/LEX0RE/rockpload/app/tools/logger"
 )
@@ -20,6 +21,8 @@ type AnySetting interface {
 	GetAny() any
 	SetAny(value any) error
 }
+
+var settingsMu sync.RWMutex
 
 type Setting[T any] struct {
 	value    T
@@ -45,11 +48,23 @@ func (s Setting[T]) MarshalJSON() ([]byte, error) {
 func (s *Setting[T]) UnmarshalJSON(data []byte) error {
 	logger.FuncDebug()
 
-	return json.Unmarshal(data, &s.value)
+	value := s.Get()
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+
+	settingsMu.Lock()
+	s.value = value
+	settingsMu.Unlock()
+
+	return nil
 }
 
 func (s *Setting[T]) Get() T {
 	logger.FuncDebug()
+
+	settingsMu.RLock()
+	defer settingsMu.RUnlock()
 
 	return s.value
 }
@@ -57,7 +72,9 @@ func (s *Setting[T]) Get() T {
 func (s *Setting[T]) Set(val T) {
 	logger.FuncDebug()
 
+	settingsMu.Lock()
 	s.value = val
+	settingsMu.Unlock()
 
 	if s.onSet != nil {
 		s.onSet()
@@ -81,7 +98,7 @@ func (s *Setting[T]) secretValue() reflect.Value {
 func (s *Setting[T]) GetAny() any {
 	logger.FuncDebug()
 
-	return s.value
+	return s.Get()
 }
 
 func (s *Setting[T]) SetAny(value any) error {
@@ -91,7 +108,7 @@ func (s *Setting[T]) SetAny(value any) error {
 	if !ok {
 		return fmt.Errorf(
 			"invalid setting value type: expected %T, got %T",
-			s.value,
+			*new(T),
 			value,
 		)
 	}

@@ -3,11 +3,18 @@ package rocket_network
 import (
 	"encoding/json"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/LEX0RE/rockpload/app/tools/logger"
 )
 
 type Account struct {
+	Player *Player `json:"player"`
+
+	unused atomic.Bool
+}
+
+type accountJSON struct {
 	Player   *Player `json:"player"`
 	IsUnused bool    `json:"is_unused,omitempty"`
 }
@@ -15,17 +22,36 @@ type Account struct {
 func NewAccount(profileId int) *Account {
 	logger.FuncDebug()
 
-	ac := &Account{IsUnused: false, Player: NewPlayer(profileId)}
+	ac := &Account{Player: NewPlayer(profileId)}
 	return ac
+}
+
+func (ac *Account) MarshalJSON() ([]byte, error) {
+	logger.FuncDebug()
+
+	return json.Marshal(accountJSON{Player: ac.Player, IsUnused: ac.IsUnused()})
 }
 
 func (ac *Account) UnmarshalJSON(data []byte) error {
 	logger.FuncDebug()
 
-	type Alias Account
-	aux := (*Alias)(ac)
+	aux := accountJSON{Player: ac.Player}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
 
-	return json.Unmarshal(data, &aux)
+	ac.Player = aux.Player
+	ac.unused.Store(aux.IsUnused)
+
+	return nil
+}
+
+func (ac *Account) IsUnused() bool {
+	return ac.unused.Load()
+}
+
+func (ac *Account) SetUnused(unused bool) {
+	ac.unused.Store(unused)
 }
 
 func (ac *Account) AccountName() string {

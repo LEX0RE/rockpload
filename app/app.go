@@ -259,7 +259,13 @@ func (a *App) initEvents() {
 		request.OnResult(sent, err)
 	}})
 
+	a.uploader.EventManager.Subscribe(upload.EventUploadCompleted, tools.Listener{Mode: tools.ListenerUI, Callback: func(data any) {
+		a.gui.SetUploadRunning(false)
+	}})
+
 	a.uploader.EventManager.Subscribe(upload.EventSingleUploadCompleted, tools.Listener{Mode: tools.ListenerUI, Callback: func(data any) {
+		a.gui.SetUploadFileBusy(false)
+
 		if data == nil {
 			dialog.ShowInformation("Upload Complete", "The replay was uploaded successfully.", a.window)
 			return
@@ -271,6 +277,8 @@ func (a *App) initEvents() {
 	}})
 
 	a.uploader.EventManager.Subscribe(upload.EventMatchUploadCompleted, tools.Listener{Mode: tools.ListenerUI, Callback: func(data any) {
+		a.gui.SetMatchUploading("")
+
 		if err, ok := data.(error); ok && err != nil {
 			dialog.ShowError(err, a.window)
 			return
@@ -320,6 +328,7 @@ func (a *App) initEvents() {
 			return
 		}
 
+		a.gui.SetMatchUploading(matchGUID)
 		a.uploader.UploadMatchEntry(selectedAccount, match)
 	}})
 

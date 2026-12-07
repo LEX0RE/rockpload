@@ -55,3 +55,33 @@ func TestPlayerConcurrentAccess(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestAccountJSONKeepsUnused(t *testing.T) {
+	previousLogger := logger.Rlogger
+	logger.Rlogger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	t.Cleanup(func() { logger.Rlogger = previousLogger })
+
+	ac := &Account{Player: &Player{PlayerName: "Name", Auth: &Auth{ProfileId: 2}}}
+	ac.SetUnused(true)
+
+	data, err := json.Marshal(ac)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw["is_unused"] != true {
+		t.Fatalf("marshaled account %s, want is_unused true", data)
+	}
+
+	var decoded Account
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.IsUnused() || decoded.Player == nil || decoded.Player.Name() != "Name" {
+		t.Fatalf("decoded account = unused %v, player %+v", decoded.IsUnused(), decoded.Player)
+	}
+}
