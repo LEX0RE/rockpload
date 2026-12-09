@@ -9,6 +9,7 @@ const (
 	EVENT_ON_RL_DETECTED        tools.EventType = "rl_detected"
 	EVENT_ON_RL_PLAYER_DETECTED tools.EventType = "rl_player_detected"
 	EVENT_ON_RL_CLOSED          tools.EventType = "rl_closed"
+	EVENT_ON_RL_WATCH_FAILED    tools.EventType = "rl_watch_failed"
 )
 
 type RLVersionInfo struct {

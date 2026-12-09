@@ -18,6 +18,7 @@ import (
 	"github.com/LEX0RE/rockpload/app/tools"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
 	"github.com/LEX0RE/rockpload/app/tools/rtime"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 
 	"github.com/dank/rlapi"
 	"github.com/fsnotify/fsnotify"
@@ -217,11 +218,20 @@ func (rls *RLSupervisor) superviseLog() {
 		return
 	}
 
-	watcher, _ := fsnotify.NewWatcher()
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		logger.Rlogger.Error("Failed to watch the Rocket League logs", slog.Any("err", err))
+		rls.EventManager.Notify(EVENT_ON_RL_WATCH_FAILED, usererr.New(usererr.CodeRLWatcher, "Can't follow Rocket League",
+			"Rockpload can't watch the Rocket League log files, so it won't see the game being used or closed.",
+			"Restart Rockpload. On Linux, this happens when the inotify limit is reached: raise fs.inotify.max_user_instances, or close other apps watching many files.", err))
+		return
+	}
 	defer watcher.Close()
 
 	for _, logFolder := range rls.rlLogsFolder {
-		watcher.Add(logFolder)
+		if err := watcher.Add(logFolder); err != nil {
+			logger.Rlogger.Warn("Failed to watch a Rocket League log folder", slog.String("Folder", logFolder), slog.Any("err", err))
+		}
 	}
 
 	for {

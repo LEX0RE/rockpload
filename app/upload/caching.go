@@ -10,6 +10,7 @@ import (
 	"github.com/LEX0RE/rockpload/app/config"
 	"github.com/LEX0RE/rockpload/app/constant"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 )
 
 const (
@@ -70,10 +71,11 @@ func LoadUploadedCache(indexName string, nAccount int) *UploadCache {
 
 	file, err := os.Open(c.cachePath())
 	if err != nil {
-		if os.IsNotExist(err) {
-			return c
+		if !os.IsNotExist(err) {
+			logger.Rlogger.Error("Failed to read the upload cache, starting empty", slog.String("Path", c.cachePath()), slog.Any("err", err))
 		}
-		panic(err)
+
+		return c
 	}
 	defer file.Close()
 
@@ -99,16 +101,16 @@ func (c *UploadCache) cachePath() string {
 	return constant.Paths.UploadedCache + "_" + c.indexName
 }
 
-func (c *UploadCache) Add(id string) {
+func (c *UploadCache) Add(id string) error {
 	logger.FuncDebug()
 	if c.index[id] {
-		return
+		return nil
 	}
 
 	c.items = append(c.items, id)
 	c.index[id] = true
 
-	c.Save()
+	return c.Save()
 }
 
 func (c *UploadCache) ensureCapacity() {
@@ -128,15 +130,27 @@ func (c *UploadCache) Save() error {
 
 	f, err := os.OpenFile(c.cachePath(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
-		panic(err)
+		return cacheSaveError(err)
 	}
-	defer f.Close()
 
 	for _, id := range c.items {
-		f.WriteString(id + "\n")
+		if _, err := f.WriteString(id + "\n"); err != nil {
+			f.Close()
+			return cacheSaveError(err)
+		}
 	}
 
-	return nil
+	return cacheSaveError(f.Close())
+}
+
+func cacheSaveError(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return usererr.New(usererr.CodeUploadCacheNotSaved, "Upload list not saved",
+		"Rockpload could not record which replays were uploaded, so they may be sent again later.",
+		"Check that the disk is not full and that the Rockpload cache folder is writable.", err)
 }
 
 func (c *UploadCache) Clear() error {

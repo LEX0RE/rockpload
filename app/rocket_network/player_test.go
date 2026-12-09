@@ -85,3 +85,18 @@ func TestAccountJSONKeepsUnused(t *testing.T) {
 		t.Fatalf("decoded account = unused %v, player %+v", decoded.IsUnused(), decoded.Player)
 	}
 }
+
+func TestCleanAuthCode(t *testing.T) {
+	tests := map[string]string{
+		"abc123":     "abc123",
+		` "abc123" `: "abc123",
+		`{"redirectUrl":"https://x","authorizationCode":"abc123","exchangeCode":null}`: "abc123",
+		`"authorizationCode": "abc123"`: "abc123",
+	}
+
+	for input, want := range tests {
+		if got := cleanAuthCode(input); got != want {
+			t.Errorf("cleanAuthCode(%q) = %q, want %q", input, got, want)
+		}
+	}
+}

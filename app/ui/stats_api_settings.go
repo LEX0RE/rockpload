@@ -90,7 +90,7 @@ func NewStatsAPISettingPopup(p *Popup, locator *rlgame.Locator) *StatsAPISetting
 	})
 	showFolderBtn := widget.NewButton("Show in folder", func() {
 		if err := tools.ShowInFolder(sp.currentPath()); err != nil {
-			dialog.ShowError(err, sp.parentWindow)
+			sp.reportError("StatsAPI", err)
 		}
 	})
 	reloadBtn := widget.NewButton("Reload", sp.loadFile)
@@ -342,7 +342,7 @@ func (sp *StatsAPISettingPopup) onRawToggle(raw bool) {
 
 	if raw {
 		if err := sp.applyForm(); err != nil {
-			dialog.ShowError(err, sp.parentWindow)
+			sp.reportError("StatsAPI", err)
 			sp.setRawCheck(false, true)
 			return
 		}
@@ -352,7 +352,7 @@ func (sp *StatsAPISettingPopup) onRawToggle(raw bool) {
 	}
 
 	if err := sp.file.SetRawText(sp.rawEntry.Text); err != nil {
-		dialog.ShowError(err, sp.parentWindow)
+		sp.reportError("StatsAPI", err)
 		sp.setRawCheck(true, true)
 		return
 	}
@@ -418,7 +418,7 @@ func (sp *StatsAPISettingPopup) save() {
 	}
 
 	if err != nil {
-		dialog.ShowError(err, sp.parentWindow)
+		sp.reportError("StatsAPI", err)
 		return
 	}
 
@@ -448,7 +448,7 @@ func (sp *StatsAPISettingPopup) save() {
 
 	default:
 		logger.Rlogger.Error("Failed to save StatsAPI file", slog.Any("err", err))
-		dialog.ShowError(err, sp.parentWindow)
+		sp.reportError("StatsAPI", err)
 	}
 }
 
@@ -457,7 +457,7 @@ func (sp *StatsAPISettingPopup) openInEditor(elevated bool) {
 
 	if err := tools.OpenInTextEditor(sp.currentPath(), elevated); err != nil {
 		logger.Rlogger.Error("Failed to open StatsAPI file in editor", slog.Any("err", err))
-		dialog.ShowError(err, sp.parentWindow)
+		sp.reportError("StatsAPI", err)
 		return
 	}
 
@@ -469,7 +469,7 @@ func (sp *StatsAPISettingPopup) browseInstall() {
 
 	folderDialog := dialog.NewFolderOpen(func(uri fyne.ListableURI, err error) {
 		if err != nil {
-			dialog.ShowError(err, sp.parentWindow)
+			sp.reportError("StatsAPI", err)
 			return
 		}
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/LEX0RE/rockpload/app/config"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 	"github.com/LEX0RE/rockpload/app/upload"
 
 	"fyne.io/fyne/v2"
@@ -1204,7 +1205,7 @@ func (wsp *StorageSettingsPopup) onTestPingBtn() {
 		wsp.testPingBtnResult(gen, err)
 
 		if err != nil && gen == wsp.testPingGen {
-			dialog.ShowError(err, wsp.parentWindow)
+			wsp.reportError("Storage: "+cfg.Name, err)
 		}
 	})
 }
@@ -1238,8 +1239,9 @@ func (wsp *StorageSettingsPopup) onSaveBtn() {
 				return
 			}
 
+			explained := usererr.Explain(err)
 			dialog.ShowConfirm("Ping test failed",
-				fmt.Sprintf("The ping test failed before saving:\n\n%s\n\nSave anyway?", err),
+				fmt.Sprintf("The ping test failed before saving:\n\n%s\n%s\n\nSave anyway?", explained.Message, explained.Fix),
 				func(confirmed bool) {
 					if !confirmed {
 						return
@@ -1343,7 +1345,7 @@ func (wsp *StorageSettingsPopup) onExportStorageBtn() {
 
 	data, err := json.MarshalIndent([]*config.StorageConfig{&exported}, "", "  ")
 	if err != nil {
-		dialog.ShowError(err, wsp.parentWindow)
+		wsp.reportError("Storage Settings", err)
 		return
 	}
 

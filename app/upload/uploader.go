@@ -15,6 +15,7 @@ import (
 	"github.com/LEX0RE/rockpload/app/tools"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
 	"github.com/LEX0RE/rockpload/app/tools/rtime"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 	"github.com/dank/rlapi"
 )
 
@@ -40,6 +41,9 @@ type uploadCtx struct {
 	storageList           []UploadStorage
 	currentAllReplayIndex int
 	allReplaysLength      int
+
+	report  *UploadReport
+	blocked map[string]error
 }
 
 type UploadStorage interface {
@@ -99,37 +103,96 @@ func (u *Uploader) Run() {
 		u.EventManager.Notify(EventUploadStarted, nil)
 		u.EventManager.Notify(EventUploadProgress, 0)
 
-		accountList := u.accountManager.GetAll()
+		report := u.runUpload()
 
-		allReplaysLength := 0
-		for _, ac := range accountList {
-			allReplaysLength += len(ac.Player.Matches())
-		}
+		logger.Rlogger.Info("Upload Replays Process done", slog.Int("Uploaded", report.Uploaded), slog.Int("Failed", report.Failed()), slog.Any("Skipped", report.Skipped))
 
-		uploadCtx := &uploadCtx{
-			matchIndex:            -1,
-			matchList:             nil,
-			accountIndex:          -1,
-			accountList:           accountList,
-			currentAllReplayIndex: 0,
-			allReplaysLength:      allReplaysLength,
-		}
-
-		for i := range accountList {
-			uploadCtx.accountIndex = i
-			u.upload(uploadCtx)
-		}
-
-		u.EventManager.Notify(EventUploadCompleted, nil)
+		u.EventManager.Notify(EventUploadCompleted, report)
 	}()
 }
 
-func (u *Uploader) UploadLiveStats(liveStats *rocket_network.LiveStats) {
+func (u *Uploader) runUpload() *UploadReport {
+	logger.FuncDebug()
+
+	report := &UploadReport{}
+
+	refresh := u.accountManager.RefreshInfo()
+	u.appConfig.Save()
+
+	report.SkippedOnline = refresh.SkippedOnline
+	for _, failed := range refresh.Failed {
+		report.add(FailureAccount, failed.Account, failed.Err)
+	}
+
+	storages := u.getStorages()
+	if len(storages) == 0 {
+		report.Skipped = ErrNoStorage
+		return report
+	}
+
+	if len(refresh.Refreshed) == 0 && len(refresh.Failed) == 0 && len(refresh.SkippedOnline) == 0 {
+		report.Skipped = ErrNoAccount
+		return report
+	}
+
+	if !u.lockInUpload.TryLock() {
+		logger.Rlogger.Debug("Duplicate upload request at the same time, skipping")
+		report.Skipped = ErrUploadBusy
+		return report
+	}
+	defer u.lockInUpload.Unlock()
+
+	accountList := u.accountManager.GetAll()
+
+	allReplaysLength := 0
+	for _, ac := range accountList {
+		allReplaysLength += len(ac.Player.Matches())
+	}
+
+	uploadCtx := &uploadCtx{
+		matchIndex:            -1,
+		matchList:             nil,
+		accountIndex:          -1,
+		accountList:           accountList,
+		storageList:           storages,
+		currentAllReplayIndex: 0,
+		allReplaysLength:      allReplaysLength,
+		report:                report,
+		blocked:               map[string]error{},
+	}
+
+	nAccount := len(u.appConfig.AccountSettings.Get())
+	for _, storage := range storages {
+		if err := LoadUploadedCache(storage.GetConfig().Name, nAccount).Touch(); err != nil {
+			logger.Rlogger.Error("Error while updating the upload cache file:", slog.Any("err", err))
+			u.storageFailed(uploadCtx, storage.GetConfig().Name, cacheSaveError(err))
+		}
+	}
+
+	for i := range accountList {
+		uploadCtx.accountIndex = i
+		u.upload(uploadCtx)
+	}
+
+	return report
+}
+
+func (u *Uploader) storageFailed(uploadCtx *uploadCtx, storageName string, err error) {
+	logger.FuncDebug()
+
+	uploadCtx.report.add(FailureStorage, storageName, err)
+
+	if blocksStorage(err) {
+		uploadCtx.blocked[storageName] = err
+	}
+}
+
+func (u *Uploader) UploadLiveStats(liveStats *rocket_network.LiveStats) error {
 	logger.FuncDebug()
 
 	if !u.lockInLiveUpload.TryLock() {
 		logger.Rlogger.Debug("Duplicate live stat upload request at the same time, skipping")
-		return
+		return nil
 	}
 
 	defer u.lockInLiveUpload.Unlock()
@@ -142,19 +205,27 @@ func (u *Uploader) UploadLiveStats(liveStats *rocket_network.LiveStats) {
 	}
 
 	if !u.appConfig.BehaviorConfig.SendLiveStat.Get() {
-		return
+		return nil
 	}
 
 	if liveStats == nil || liveStats.MatchGuid() == "" {
 		logger.Rlogger.Debug("Skipping live stat upload, no matchGuid")
-		return
+		return nil
 	}
 
+	var errs []error
 	for _, storage := range u.getStorages() {
-		if storage.GetConfig().LiveStyle != config.LiveDisabled {
-			storage.UploadLive(liveStats)
+		if storage.GetConfig().LiveStyle == config.LiveDisabled {
+			continue
+		}
+
+		if err := storage.UploadLive(liveStats); err != nil {
+			logger.Rlogger.Error("Live stats upload error:", slog.Any("storage", storage.GetConfig().Name), slog.Any("err", err))
+			errs = append(errs, fmt.Errorf("%s: %w", storage.GetConfig().Name, err))
 		}
 	}
+
+	return errors.Join(errs...)
 }
 
 func (u *Uploader) UploadLocalFile(filePath string) {
@@ -162,7 +233,7 @@ func (u *Uploader) UploadLocalFile(filePath string) {
 
 	if !u.lockInSingleUpload.TryLock() {
 		logger.Rlogger.Debug("Duplicate single replay upload request at the same time, skipping")
-		u.EventManager.Notify(EventSingleUploadCompleted, fmt.Errorf("an upload is already in progress"))
+		u.EventManager.Notify(EventSingleUploadCompleted, ErrUploadBusy)
 		return
 	}
 
@@ -174,7 +245,7 @@ func (u *Uploader) UploadLocalFile(filePath string) {
 
 		storages := u.getStorages()
 		if len(storages) == 0 {
-			u.EventManager.Notify(EventSingleUploadCompleted, fmt.Errorf("no storage is configured to receive replays"))
+			u.EventManager.Notify(EventSingleUploadCompleted, ErrNoStorage)
 			return
 		}
 
@@ -195,7 +266,7 @@ func (u *Uploader) UploadMatchEntry(ac *rocket_network.Account, match rlapi.Matc
 
 	if !u.lockInSingleUpload.TryLock() {
 		logger.Rlogger.Debug("Duplicate single replay upload request at the same time, skipping")
-		u.EventManager.Notify(EventMatchUploadCompleted, fmt.Errorf("an upload is already in progress"))
+		u.EventManager.Notify(EventMatchUploadCompleted, ErrUploadBusy)
 		return
 	}
 
@@ -206,13 +277,13 @@ func (u *Uploader) UploadMatchEntry(ac *rocket_network.Account, match rlapi.Matc
 
 		storages := u.getStorages()
 		if len(storages) == 0 {
-			u.EventManager.Notify(EventMatchUploadCompleted, fmt.Errorf("no storage is configured to receive replays"))
+			u.EventManager.Notify(EventMatchUploadCompleted, ErrNoStorage)
 			return
 		}
 
 		filePath, err := downloadFile(match.ReplayUrl)
 		if err != nil {
-			u.EventManager.Notify(EventMatchUploadCompleted, fmt.Errorf("failed to download replay: %w", err))
+			u.EventManager.Notify(EventMatchUploadCompleted, err)
 			return
 		}
 		defer os.Remove(filePath)
@@ -226,13 +297,20 @@ func (u *Uploader) UploadMatchEntry(ac *rocket_network.Account, match rlapi.Matc
 				continue
 			}
 
-			if err := storage.UploadReplay(filePath, replayUpload); err != nil {
+			err := storage.UploadReplay(filePath, replayUpload)
+			if err != nil {
 				logger.Rlogger.Error("Single match upload error:", slog.Any("storage", storage.GetConfig().Name), slog.Any("err", err))
 				uploadErrors = append(uploadErrors, fmt.Errorf("%s: %w", storage.GetConfig().Name, err))
-				continue
+
+				if !usererr.Is(err, usererr.CodeStorageRejected) {
+					continue
+				}
 			}
 
-			LoadUploadedCache(storage.GetConfig().Name, len(u.appConfig.AccountSettings.Get())).Add(match.Match.MatchGUID)
+			cache := LoadUploadedCache(storage.GetConfig().Name, len(u.appConfig.AccountSettings.Get()))
+			if err := cache.Add(match.Match.MatchGUID); err != nil {
+				uploadErrors = append(uploadErrors, fmt.Errorf("%s: %w", storage.GetConfig().Name, err))
+			}
 		}
 
 		u.EventManager.Notify(EventMatchUploadCompleted, errors.Join(uploadErrors...))
@@ -241,15 +319,6 @@ func (u *Uploader) UploadMatchEntry(ac *rocket_network.Account, match rlapi.Matc
 
 func (u *Uploader) upload(uploadCtx *uploadCtx) {
 	logger.FuncDebug()
-
-	if !u.lockInUpload.TryLock() {
-		logger.Rlogger.Debug("Duplicate upload request at the same time, skipping")
-		return
-	}
-
-	defer u.lockInUpload.Unlock()
-
-	uploadCtx.storageList = u.getStorages()
 
 	ac := uploadCtx.accountList[uploadCtx.accountIndex]
 
@@ -271,18 +340,27 @@ func (u *Uploader) upload(uploadCtx *uploadCtx) {
 	for i, replay := range uploadCtx.matchList {
 		var filePath string
 		var isDownloaded bool
+		var downloadErr error
 
 		uploadCtx.matchIndex = i
 		uploadCtx.currentAllReplayIndex += 1
 
+		// Downloaded once for all the storages, and a failed download is reported once
 		lazyDownload := func() (string, error) {
 			if isDownloaded {
 				return filePath, nil
 			}
 
+			if downloadErr != nil {
+				return "", downloadErr
+			}
+
 			logger.Rlogger.Debug("Downloading file", slog.Any("url", replay.ReplayUrl))
 			path, err := downloadFile(replay.ReplayUrl)
 			if err != nil {
+				logger.Rlogger.Error("Download error before upload:", slog.Any("err", err))
+				downloadErr = err
+				uploadCtx.report.add(FailureDownload, ac.AccountName(), err)
 				return "", err
 			}
 
@@ -330,40 +408,52 @@ func (u *Uploader) singleUpload(uploadCtx *uploadCtx, getFilePath func() (string
 		return
 	}
 
-	uploadCache := LoadUploadedCache(storage.GetConfig().Name, len(u.appConfig.AccountSettings.Get()))
-	if err := uploadCache.Touch(); err != nil {
-		logger.Rlogger.Error("Error while updating the upload cache file:", slog.Any("err", err))
+	uploadCache := LoadUploadedCache(cfg.Name, len(u.appConfig.AccountSettings.Get()))
+	if uploadCache.index[match.Match.MatchGUID] {
+		logger.Rlogger.Debug("Skipping replay as it was already uploaded", slog.Any("Storage", cfg.Name))
+		return
+	}
+
+	if blockedErr := uploadCtx.blocked[cfg.Name]; blockedErr != nil {
+		uploadCtx.report.add(FailureStorage, cfg.Name, blockedErr)
 		return
 	}
 
 	if os.Getenv("FAKE_UPLOAD") == "true" {
-		logger.Rlogger.Debug("FAKE UPLOAD - ", slog.Any("Account", ac.AccountName()), slog.Any("Storage", storage.GetConfig().Name), slog.Any("matchGUID", match.Match.MatchGUID))
-		uploadCache.Add(match.Match.MatchGUID)
+		logger.Rlogger.Debug("FAKE UPLOAD - ", slog.Any("Account", ac.AccountName()), slog.Any("Storage", cfg.Name), slog.Any("matchGUID", match.Match.MatchGUID))
+		if err := uploadCache.Add(match.Match.MatchGUID); err != nil {
+			u.storageFailed(uploadCtx, cfg.Name, err)
+		}
 		return
 	}
 
-	if !uploadCache.index[match.Match.MatchGUID] {
-		filePath, err := getFilePath()
-		if err != nil {
-			logger.Rlogger.Error("Download error before upload:", slog.Any("err", err))
-			return
-		}
-
-		logger.Rlogger.Debug("Uploading replay", slog.Any("matchGUID", match.Match.MatchGUID), slog.Any("filePath", filePath))
-
-		err = storage.UploadReplay(filePath, ReplayUpload{PlayerName: ac.Player.Name(), PlayerIDs: ac.Player.KnownPlayerIDs(), Replay: match})
-		if err != nil {
-			logger.Rlogger.Error("Upload error:", slog.Any("err", err))
-		} else {
-			uploadCache.Add(match.Match.MatchGUID)
-		}
-
-		time.Sleep(uploadSleep)
-	} else {
-		logger.Rlogger.Debug("Skipping replay as it was already uploaded", slog.Any("Storage", storage.GetConfig().Name))
+	filePath, err := getFilePath()
+	if err != nil {
+		// Already reported once by the download
+		return
 	}
 
-	uploadCache.Save()
+	logger.Rlogger.Debug("Uploading replay", slog.Any("matchGUID", match.Match.MatchGUID), slog.Any("filePath", filePath))
+
+	err = storage.UploadReplay(filePath, ReplayUpload{PlayerName: ac.Player.Name(), PlayerIDs: ac.Player.KnownPlayerIDs(), Replay: match})
+	switch {
+	case err == nil:
+		uploadCtx.report.Uploaded++
+	case usererr.Is(err, usererr.CodeStorageRejected):
+		logger.Rlogger.Error("Upload refused:", slog.Any("err", err))
+		uploadCtx.report.add(FailureStorage, cfg.Name, err)
+	default:
+		logger.Rlogger.Error("Upload error:", slog.Any("err", err))
+		u.storageFailed(uploadCtx, cfg.Name, err)
+	}
+
+	if err == nil || usererr.Is(err, usererr.CodeStorageRejected) {
+		if cacheErr := uploadCache.Add(match.Match.MatchGUID); cacheErr != nil {
+			u.storageFailed(uploadCtx, cfg.Name, cacheErr)
+		}
+	}
+
+	time.Sleep(uploadSleep)
 }
 
 func (u *Uploader) getStorages() []UploadStorage {

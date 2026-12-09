@@ -3,7 +3,11 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"time"
@@ -12,12 +16,15 @@ import (
 	"github.com/LEX0RE/rockpload/app/constant"
 	"github.com/LEX0RE/rockpload/app/tools"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 )
 
 type AppConfig struct {
 	BehaviorConfig  BehaviorConfig
 	StorageSettings Setting[storageListConfig]
 	AccountSettings Setting[AccountMapConfig]
+
+	OnSaveError func(error)
 
 	saveMu sync.Mutex
 }
@@ -84,37 +91,63 @@ func (a *AppConfig) Load(prefs fyne.Preferences) error {
 
 	tools.WaitFileBoot([]string{constant.Paths.BehaviorSettingsFile, constant.Paths.AppLog})
 
-	if err := tools.LoadJSONFilePath(constant.Paths.BehaviorSettingsFile, &a.BehaviorConfig, false); err != nil {
-		return err
-	}
+	var errs []error
 
-	if err := tools.LoadJSONFilePath(constant.Paths.StorageSettingsFile, &a.StorageSettings.value, false); err != nil {
-		return err
-	}
+	errs = append(errs, loadSettingsFile(constant.Paths.BehaviorSettingsFile, &a.BehaviorConfig))
+	errs = append(errs, loadSettingsFile(constant.Paths.StorageSettingsFile, &a.StorageSettings.value))
 
 	if len(a.StorageSettings.value) == 0 {
 		a.StorageSettings.value.UnmarshalJSON([]byte{})
 	}
 
-	if err := tools.LoadJSONFilePath(constant.Paths.AccountSettingsFile, &a.AccountSettings.value, false); err != nil {
-		return err
-	}
+	errs = append(errs, loadSettingsFile(constant.Paths.AccountSettingsFile, &a.AccountSettings.value))
 
 	if len(a.AccountSettings.value) == 0 {
 		a.AccountSettings.value.UnmarshalJSON([]byte{})
 	}
 
 	if err := a.loadSecretSettings(); err != nil {
-		return err
+		errs = append(errs, usererr.New(usererr.CodeSettingsUnreadable, "Settings could not be read",
+			"The saved tokens and passwords could not be read; storages may ask for their token again.",
+			"Paste the tokens again in Storage Settings, and log in again if asked.", err))
 	}
 
 	if err := a.migrateDepreciated(prefs); err != nil {
-		return err
+		errs = append(errs, err)
 	}
 
 	logger.Rlogger.Debug("Application configuration loaded", slog.String("config", a.loggableConfig()))
 
-	return nil
+	return errors.Join(errs...)
+}
+
+func loadSettingsFile(path string, target any) error {
+	logger.FuncDebug()
+
+	err := tools.LoadJSONFilePath(path, target, false)
+	if err == nil {
+		return nil
+	}
+
+	logger.Rlogger.Error("Failed to load settings file", slog.String("Path", path), slog.Any("err", err))
+
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("reading %s: %w", path, err)
+	}
+
+	name := filepath.Base(path)
+	backup := path + ".broken-" + time.Now().Format("20060102-150405")
+	fix := "Check these settings in Rockpload and save them again."
+
+	if renameErr := os.Rename(path, backup); renameErr != nil {
+		logger.Rlogger.Error("Failed to keep a copy of the damaged settings file", slog.String("Path", path), slog.Any("err", renameErr))
+		fix = "Make a copy of " + path + " now if you want to keep it: it will be replaced at the next save. " + fix
+	} else {
+		fix = "The damaged file was kept as " + backup + ". " + fix
+	}
+
+	return usererr.New(usererr.CodeSettingsUnreadable, "Settings could not be read",
+		name+" is damaged and could not be fully read: default values are used for what is missing.", fix, err)
 }
 
 func (a *AppConfig) loggableConfig() string {
@@ -146,6 +179,27 @@ func (a *AppConfig) Save() error {
 }
 
 func (a *AppConfig) save(files settingsFile) error {
+	logger.FuncDebug()
+
+	err := a.saveFiles(files)
+	if err == nil {
+		return nil
+	}
+
+	logger.Rlogger.Error("Failed to save settings", slog.Any("err", err))
+
+	err = usererr.New(usererr.CodeSettingsNotSaved, "Settings not saved",
+		"Your settings could not be written to disk: changes will be lost when Rockpload closes.",
+		"Check that the disk is not full and that the folder "+constant.Paths.SettingsFolder+" is writable.", err)
+
+	if a.OnSaveError != nil {
+		a.OnSaveError(err)
+	}
+
+	return err
+}
+
+func (a *AppConfig) saveFiles(files settingsFile) error {
 	logger.FuncDebug()
 
 	a.saveMu.Lock()

@@ -2,11 +2,11 @@ package rocket_network
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 
 	"github.com/dank/rlapi"
 )
@@ -18,22 +18,38 @@ func GetRPC(psyNet *rlapi.PsyNet, p *Player) (*rlapi.PsyNetRPC, *rlapi.PlayerID,
 
 	if !p.IsAuthenticated() {
 		logger.Rlogger.Error("No valid authentication token found. Please retrieve a new token.")
-		return nil, nil, fmt.Errorf("no valid authentication token")
+		return nil, nil, p.loginError()
 	}
 
 	eosToken := p.Auth.getValidToken()
 	if eosToken == nil {
-		return nil, nil, fmt.Errorf("failed to get any valid token")
+		return nil, nil, p.loginError()
 	}
 
 	rpc, err := psyNet.AuthPlayer(eosToken.AccessToken, eosToken.AccountID, "")
 	if err != nil {
 		logger.Rlogger.Error("Failed to authenticate player:", slog.Any("err", err))
-		return nil, nil, err
+		return nil, nil, usererr.New(usererr.CodeRLServers, "Couldn't connect to Rocket League servers",
+			"Rocket League servers did not accept the session.",
+			"This often happens right after a Rocket League update: update Rockpload, or wait a bit and try again (Rockpload looks up the new game version by itself). If it keeps happening, report it with your logs.", err)
 	}
 
 	pid := rlapi.NewPlayerID(rlapi.PlatformEpic, eosToken.AccountID)
 	return rpc, &pid, nil
+}
+
+func (p *Player) loginError() error {
+	if err := p.Auth.LastError(); err != nil {
+		return err
+	}
+
+	return ErrNotLoggedIn
+}
+
+func rlRequestError(what string, err error) error {
+	return usererr.New(usererr.CodeRLServers, "Couldn't reach Rocket League servers",
+		"Rocket League servers did not send "+what+".",
+		"Try again in a moment. If it keeps failing, Rocket League servers may be down or in maintenance.", err)
 }
 
 func GetReplays(rpc *rlapi.PsyNetRPC) (matchHistory []rlapi.MatchEntry, err error) {
@@ -45,7 +61,7 @@ func GetReplays(rpc *rlapi.PsyNetRPC) (matchHistory []rlapi.MatchEntry, err erro
 	matchHistory, err = rpc.GetMatchHistory(apiCtx)
 	if err != nil {
 		logger.Rlogger.Error("Failed to get match history", slog.Any("error", err))
-		return nil, err
+		return nil, rlRequestError("the match history", err)
 	}
 
 	return matchHistory, nil
@@ -60,7 +76,7 @@ func GetProfiles(rpc *rlapi.PsyNetRPC, playerIDs []rlapi.PlayerID) (profiles []r
 	profiles, err = rpc.GetProfiles(apiCtx, playerIDs)
 	if err != nil {
 		logger.Rlogger.Error("Failed to get profiles:", slog.Any("err", err))
-		return nil, err
+		return nil, rlRequestError("the player profiles", err)
 	}
 
 	return profiles, nil

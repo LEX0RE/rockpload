@@ -9,6 +9,7 @@ import (
 	"github.com/LEX0RE/rockpload/app/config"
 	"github.com/LEX0RE/rockpload/app/rocket_network"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 )
 
 type FileSystem struct {
@@ -35,7 +36,7 @@ func (fs *FileSystem) UploadReplay(filePath string, replayUpload ReplayUpload) e
 
 	destFolder := fs.config.ReplayPath
 	if destFolder == "" {
-		return fmt.Errorf("replay path is not configured")
+		return folderMissingError(fs.config.Name)
 	}
 
 	if err := os.MkdirAll(destFolder, os.ModePerm); err != nil {
@@ -84,7 +85,7 @@ func (w *FileSystem) Ping() error {
 
 	destFolder := w.config.ReplayPath
 	if destFolder == "" {
-		return fmt.Errorf("replay path is empty, cannot ping")
+		return folderMissingError(w.config.Name)
 	}
 
 	info, err := os.Stat(destFolder)
@@ -103,6 +104,11 @@ func (w *FileSystem) Ping() error {
 	}
 
 	return nil
+}
+
+func folderMissingError(storageName string) error {
+	return usererr.New(usererr.CodeStoragePathMissing, "Folder not set", storageName+" has no folder to copy the replays to.",
+		"Open Storage Settings → "+storageName+", choose a folder, then save.", nil)
 }
 
 func (fs *FileSystem) GetConfig() *config.StorageConfig {

@@ -3,6 +3,8 @@
 package tools
 
 import (
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/LEX0RE/rockpload/app/constant"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 
 	"context"
 	"encoding/json"
@@ -23,13 +26,17 @@ import (
 
 const (
 	BrowserProfilePrefix = "rockpload_profile_"
+
+	autoLoginTimeout = 5 * time.Minute
 )
+
+var ErrBrowserClosed = errors.New("the login browser was closed")
 
 type EpicAuthResponse struct {
 	AuthorizationCode string `json:"authorizationCode"`
 }
 
-func OpenBrowser(url string) {
+func OpenBrowser(url string) error {
 	logger.FuncDebug()
 
 	var cmd string
@@ -45,7 +52,19 @@ func OpenBrowser(url string) {
 		cmd = "open"
 	}
 	args = append(args, url)
-	exec.Command(cmd, args...).Start()
+
+	if err := exec.Command(cmd, args...).Start(); err != nil {
+		logger.Rlogger.Error("Failed to open the browser", slog.Any("err", err))
+		return browserOpenError(url, err)
+	}
+
+	return nil
+}
+
+func browserOpenError(url string, err error) error {
+	return usererr.New(usererr.CodeBrowserOpen, "Couldn't open your web browser",
+		"Open this link in your browser: "+url,
+		"Use \"Copy details\" to copy the link and paste it in your browser. On Linux, installing xdg-utils lets Rockpload open links.", err)
 }
 
 func OpenAutoChromiumBrowser(url string, profileId int) (authCode string, err error) {
@@ -65,7 +84,7 @@ func OpenAutoChromiumBrowser(url string, profileId int) (authCode string, err er
 	ctx, cancelCtx := chromedp.NewContext(allocCtx)
 	defer cancelCtx()
 
-	ctx, cancelTimeout := context.WithTimeout(ctx, 5*time.Minute)
+	ctx, cancelTimeout := context.WithTimeout(ctx, autoLoginTimeout)
 	defer cancelTimeout()
 
 	var pageContent string
@@ -85,8 +104,8 @@ func OpenAutoChromiumBrowser(url string, profileId int) (authCode string, err er
 
 				if evaluateErr != nil {
 					if strings.Contains(evaluateErr.Error(), "target closed") || strings.Contains(evaluateErr.Error(), "session deleted") {
-						logger.Rlogger.Warn("User hsas closed the browser.")
-						return evaluateErr
+						logger.Rlogger.Warn("User has closed the browser.")
+						return ErrBrowserClosed
 					}
 
 				} else if strings.Contains(text, `"authorizationCode"`) {
@@ -107,12 +126,12 @@ func OpenAutoChromiumBrowser(url string, profileId int) (authCode string, err er
 
 	if err != nil {
 		logger.Rlogger.Error("Error or expiration of the delay for authentification", slog.Any("err", err))
-		return "", err
+		return "", autoLoginError(err)
 	}
 
 	if pageContent == "" {
 		logger.Rlogger.Error("Page is empty, unable to extract the code")
-		return "", context.Canceled
+		return "", ErrBrowserClosed
 	}
 
 	var authResp EpicAuthResponse
@@ -122,6 +141,25 @@ func OpenAutoChromiumBrowser(url string, profileId int) (authCode string, err er
 	}
 
 	return authResp.AuthorizationCode, nil
+}
+
+func autoLoginError(err error) error {
+	logger.FuncDebug()
+
+	switch {
+	case errors.Is(err, ErrBrowserClosed), errors.Is(err, context.Canceled):
+		return ErrBrowserClosed
+	case errors.Is(err, context.DeadlineExceeded):
+		return usererr.New(usererr.CodeLoginTimeout, "Login timed out",
+			"The login was not finished within "+autoLoginTimeout.String()+".",
+			"Click Authenticate again and complete the login in the window that opens.", err)
+	case errors.Is(err, exec.ErrNotFound), errors.Is(err, fs.ErrNotExist), strings.Contains(err.Error(), "executable file not found"):
+		return usererr.New(usererr.CodeLoginBrowserMissing, "Automatic login unavailable",
+			"Automatic login needs Google Chrome, Chromium or Microsoft Edge, and none was found.",
+			"Install one of them for automatic login, or use the login page opened in your default browser and paste the code it shows.", err)
+	}
+
+	return err
 }
 
 func ClearBrowserSession() {

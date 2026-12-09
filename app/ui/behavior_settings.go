@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/LEX0RE/rockpload/app/rlgame"
 	"github.com/LEX0RE/rockpload/app/tools"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 	"github.com/LEX0RE/rockpload/app/upload"
 
 	"fyne.io/fyne/v2"
@@ -230,6 +232,9 @@ func NewBehaviorSettingPopup(p *Popup, rlLocator *rlgame.Locator, bridgeStatus f
 		for settingType, input := range sp.settingInputs {
 			value, err := input.value()
 			if err != nil {
+				name := sp.settings[settingType].Name
+				sp.reportError("Behavior Settings", usererr.New(usererr.CodeUnknown, "Invalid value",
+					"\""+name+"\" has an invalid value: "+err.Error()+".", "Fix the field marked in red, then save again.", err))
 				return
 			}
 			values[settingType] = value
@@ -240,6 +245,7 @@ func NewBehaviorSettingPopup(p *Popup, rlLocator *rlgame.Locator, bridgeStatus f
 			if !reflect.DeepEqual(value, setting.GetAny()) {
 				if err := setting.SetAny(value); err != nil {
 					logger.Rlogger.Error("Failed to save behavior setting", slog.Any("err", err))
+					sp.reportError("Behavior Settings", err)
 					return
 				}
 			}
@@ -273,7 +279,7 @@ func (sp *BehaviorSettingPopup) Show() {
 func (sp *BehaviorSettingPopup) createStatsAPIConfig() fyne.CanvasObject {
 	logger.FuncDebug()
 
-	statsAPIPopup := NewStatsAPISettingPopup(NewPopup("Rocket League StatsAPI", sp.parentWindow, sp.appConfig, sp.accountManager), sp.rlLocator)
+	statsAPIPopup := NewStatsAPISettingPopup(sp.child("Rocket League StatsAPI"), sp.rlLocator)
 	statsAPIPopup.onClosed = func() {
 		statsAPIPopup.Hide()
 		sp.refreshStatsAPIWarning()
@@ -378,9 +384,12 @@ func createClearCacheBtn(p *Popup) *widget.Button {
 				return
 			}
 
+			var errs []error
 			for _, website := range p.appConfig.StorageSettings.Get() {
-				upload.LoadUploadedCache(website.Name, 0).Clear()
+				errs = append(errs, upload.LoadUploadedCache(website.Name, 0).Clear())
 			}
+
+			p.reportError("Clear Match History Cache", errors.Join(errs...))
 		}, p.parentWindow)
 	})
 

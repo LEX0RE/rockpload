@@ -3,10 +3,12 @@ package rocket_network
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"github.com/LEX0RE/rockpload/app/constant"
 	"github.com/LEX0RE/rockpload/app/tools"
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 
 	"github.com/dank/rlapi"
 )
@@ -30,6 +33,17 @@ const (
 )
 
 var AuthEventManager *tools.EventManager
+
+var (
+	ErrNotLoggedIn = usererr.New(usererr.CodeLoginRequired, "Not logged in", "This account is not logged in.", "Click Authenticate to log in.", nil)
+
+	authorizationCodeRegexp = regexp.MustCompile(`"authorizationCode"\s*:\s*"([^"]+)"`)
+)
+
+type AuthAttempt struct {
+	Manual bool
+	Reason error
+}
 
 type AuthState int32
 
@@ -54,6 +68,9 @@ type Auth struct {
 	egsMu     sync.Mutex `json:"-"`
 
 	state atomic.Int32
+
+	lastErrMu sync.Mutex `json:"-"`
+	lastErr   error      `json:"-"`
 }
 
 type AuthTokenPath struct {
@@ -138,50 +155,101 @@ func (a *Auth) HasTokens() bool {
 	return false
 }
 
-func (a *Auth) OpenDeviceAuth() {
-	logger.FuncDebug()
+func (a *Auth) LastError() error {
+	a.lastErrMu.Lock()
+	defer a.lastErrMu.Unlock()
 
-	tools.OpenBrowser(a.deviceAuth.VerificationURI)
+	return a.lastErr
 }
 
-func (a *Auth) OpenAuth() {
+func (a *Auth) setLastError(err error) {
+	a.lastErrMu.Lock()
+	defer a.lastErrMu.Unlock()
+
+	a.lastErr = err
+}
+
+func (a *Auth) OpenDeviceAuth() error {
+	logger.FuncDebug()
+
+	return tools.OpenBrowser(a.deviceAuth.VerificationURI)
+}
+
+func (a *Auth) OpenAuth() (attempt AuthAttempt, err error) {
 	logger.FuncDebug()
 
 	defer func() {
 		if r := recover(); r != nil {
-			a.logger.Error("Recovered from panic:", r)
+			a.logger.Error("Recovered from panic:", slog.Any("panic", r))
+			err = fmt.Errorf("unexpected error during login: %v", r)
 		}
 	}()
 
-	if runtime.GOOS != "android" && runtime.GOOS != "ios" {
-		if err := a.openAutoAuth(); err != nil {
-			a.logger.Error("Failed to retrieve token from auto browser (will try manually):", slog.Any("err", err))
-			a.openAuthURL()
-		}
-	} else {
-		a.openAuthURL()
+	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+		return AuthAttempt{Manual: true}, a.openAuthURL()
 	}
+
+	codeReceived, autoErr := a.openAutoAuth()
+	switch {
+	case autoErr == nil:
+		return AuthAttempt{}, nil
+	case errors.Is(autoErr, tools.ErrBrowserClosed):
+		return AuthAttempt{}, context.Canceled
+	case codeReceived:
+		return AuthAttempt{}, autoErr
+	}
+
+	a.logger.Error("Failed to retrieve token from auto browser (will try manually):", slog.Any("err", autoErr))
+
+	return AuthAttempt{Manual: true, Reason: autoErr}, a.openAuthURL()
 }
 
 func (a *Auth) AuthenticateWithAuthCode(authCode string) (err error) {
 	logger.FuncDebug()
 
-	auth, err := a.egs.AuthenticateWithCode(strings.TrimSpace(strings.ReplaceAll(authCode, "\"", "")))
+	auth, err := a.egs.AuthenticateWithCode(cleanAuthCode(authCode))
 	if err != nil {
 		a.logger.Error("Failed to authenticate with code:", slog.Any("err", err))
-		return err
+		return loginError(err)
 	}
 
 	a.setEGSToken(auth)
 
 	if err = a.refreshEGSAccess(); err != nil {
 		a.logger.Error("Failed to exchange to EOS Token:", slog.Any("err", err))
-		return err
+		return loginError(err)
 	}
 
+	a.setLastError(nil)
 	AuthEventManager.Notify(EventUserAuthenticated, nil)
 
 	return nil
+}
+
+func cleanAuthCode(authCode string) string {
+	if match := authorizationCodeRegexp.FindStringSubmatch(authCode); match != nil {
+		return match[1]
+	}
+
+	return strings.TrimSpace(strings.ReplaceAll(authCode, "\"", ""))
+}
+
+func loginError(err error) error {
+	return usererr.New(usererr.CodeLoginFailed, "Couldn't log in", "Epic Games refused the login.", "Click Authenticate to try again.", err)
+}
+
+func reconnectError(err error) error {
+	if err == nil {
+		return ErrNotLoggedIn
+	}
+
+	var userErr *usererr.Error
+	if errors.As(err, &userErr) && userErr.Code == usererr.CodeLoginRequired {
+		return err
+	}
+
+	return usererr.New(usererr.CodeLoginFailed, "Couldn't reconnect to Epic Games", "The saved login could not be used.",
+		"Click Retry Last Connection. If it still fails, click Authenticate to log in again.", err)
 }
 
 func (a *Auth) AuthenticateWithDeviceCode(ctx context.Context) error {
@@ -215,7 +283,8 @@ func (a *Auth) AuthenticateWithDeviceCode(ctx context.Context) error {
 		return nil
 	}
 
-	err := fmt.Errorf("the device code expired before it was authorized")
+	err := usererr.New(usererr.CodeLoginTimeout, "Login code expired", "The code was not confirmed on the Epic Games page before it expired.",
+		"Click Temporary Authenticate again. In the page that opens, log in and enter the code shown in Rockpload before it expires.", nil)
 	a.logger.Error("Failed to authenticate with device code", slog.Any("err", err))
 
 	return err
@@ -227,7 +296,7 @@ func (a *Auth) GetDeviceCode() (deviceAuth *rlapi.DeviceAuthResponse, err error)
 	a.deviceAuth, err = a.egs.AuthenticateWithDevice()
 	if err != nil {
 		a.logger.Error("Failed to get device code", slog.Any("err", err))
-		return nil, err
+		return nil, usererr.New(usererr.CodeLoginFailed, "Couldn't start the login", "Epic Games did not give a login code.", "Try again in a moment.", err)
 	}
 
 	return a.deviceAuth, nil
@@ -272,7 +341,9 @@ func (a *Auth) getValidToken() *rlapi.EOSTokenResponse {
 	a.eosMu.Lock()
 	defer a.eosMu.Unlock()
 
-	token := a.loadValidToken()
+	token, err := a.loadValidToken()
+	a.setLastError(err)
+
 	if token != nil {
 		a.setState(AuthStateConnected)
 	} else {
@@ -282,21 +353,21 @@ func (a *Auth) getValidToken() *rlapi.EOSTokenResponse {
 	return token
 }
 
-func (a *Auth) loadValidToken() *rlapi.EOSTokenResponse {
+func (a *Auth) loadValidToken() (*rlapi.EOSTokenResponse, error) {
 	logger.FuncDebug()
 
 	if a.eosToken == nil && a.egsToken == nil {
-		a.readTokens()
+		readErr := a.readTokens()
 
 		if a.eosToken == nil && a.egsToken == nil {
 			a.logger.Debug("No Token available to authenticate")
-			return nil
+			return nil, reconnectError(readErr)
 		}
 	}
 
 	if a.eosToken != nil {
 		if a.isAccessTokenValid() {
-			return a.eosToken
+			return a.eosToken, nil
 		}
 
 		refreshTokenExpireAt, err := time.Parse(time.RFC3339, a.eosToken.RefreshExpiresAt)
@@ -310,7 +381,7 @@ func (a *Auth) loadValidToken() *rlapi.EOSTokenResponse {
 
 			if err == nil {
 				a.setEOSToken(newRefreshToken)
-				return a.eosToken
+				return a.eosToken, nil
 			} else {
 				a.logger.Error("Failed to refresh EOS token", slog.Any("err", err))
 			}
@@ -319,10 +390,10 @@ func (a *Auth) loadValidToken() *rlapi.EOSTokenResponse {
 
 	if err := a.refreshEGSAccess(); err != nil {
 		a.logger.Error("Failed to refresh EGS token", slog.Any("err", err))
-		return nil
+		return nil, reconnectError(err)
 	}
 
-	return a.eosToken
+	return a.eosToken, nil
 }
 
 func (a *Auth) setEGSToken(token *rlapi.TokenResponse) {
@@ -351,32 +422,32 @@ func (a *Auth) tokenPath() AuthTokenPath {
 }
 
 // User interaction, but any browser
-func (a *Auth) openAuthURL() {
+func (a *Auth) openAuthURL() error {
 	logger.FuncDebug()
 
-	tools.OpenBrowser(a.egs.GetAuthURL())
+	return tools.OpenBrowser(a.egs.GetAuthURL())
 }
 
 // No user interaction, but chrome
-func (a *Auth) openAutoAuth() (err error) {
+func (a *Auth) openAutoAuth() (codeReceived bool, err error) {
 	logger.FuncDebug()
 
 	tokenEntry, err := tools.OpenAutoChromiumBrowser(a.egs.GetAuthURL(), a.ProfileId)
 	if err != nil {
 		a.logger.Error("Failed to retrieve token:", slog.Any("err", err))
-		return err
+		return false, err
 	}
 
 	err = a.AuthenticateWithAuthCode(tokenEntry)
 	if err != nil {
 		a.logger.Error("Authentication failed:", slog.Any("err", err))
-		return err
+		return true, err
 	}
 
-	return nil
+	return true, nil
 }
 
-func (a *Auth) readTokens() {
+func (a *Auth) readTokens() error {
 	logger.FuncDebug()
 
 	tokenPath := a.tokenPath()
@@ -387,14 +458,17 @@ func (a *Auth) readTokens() {
 
 		if err != nil {
 			a.logger.Error("Failed to authenticate with EGS refresh token", slog.Any("err", err))
-			return
+			return err
 		}
 
 		a.setEGSToken(token)
-		a.refreshEGSAccess()
+		if err := a.refreshEGSAccess(); err != nil {
+			return err
+		}
+
 		AuthEventManager.Notify(EventUserAuthenticated, nil)
 
-		return
+		return nil
 	}
 
 	if refreshTokenData, err := os.ReadFile(tokenPath.EOS); err == nil && len(strings.TrimSpace(string(refreshTokenData))) > 0 {
@@ -403,16 +477,18 @@ func (a *Auth) readTokens() {
 
 		if err != nil {
 			a.logger.Error("Failed to authenticate with EOS refresh token", slog.Any("err", err))
-			return
+			return err
 		}
 
 		a.setEOSToken(token)
 		AuthEventManager.Notify(EventUserAuthenticated, nil)
 
-		return
+		return nil
 	}
 
 	a.logger.Error("no valid authentication token")
+
+	return ErrNotLoggedIn
 }
 
 func (a *Auth) refreshEGSAccess() (err error) {
@@ -422,10 +498,14 @@ func (a *Auth) refreshEGSAccess() (err error) {
 	defer a.egsMu.Unlock()
 
 	if a.egsToken == nil {
-		a.readTokens()
+		readErr := a.readTokens()
 
 		if a.egsToken == nil {
-			return fmt.Errorf("no valid authentication token")
+			if readErr == nil {
+				readErr = ErrNotLoggedIn
+			}
+
+			return readErr
 		}
 	}
 
