@@ -11,6 +11,69 @@ as `jsonv2.Value` and `jsonv2.Unmarshal`. They are aliases of the standard types
 1.27 or `GOEXPERIMENT=jsonv2`. Otherwise they come from the module
 `github.com/go-json-experiment/json`.
 
+## v0.161.4 - 2026-12-08
+
+- Chromium: 161.0.8209.2 (was 161.0.8208.2)
+- V8: 16.1.95 (was 16.1.85)
+- API changes since v0.161.3: 1 incompatible, 18 compatible
+
+By package, as removed, changed and added names:
+
+  cdproto                     0 removed    0 changed    1 added
+  page                        1 removed    0 changed   17 added
+
+## v0.161.3 - 2026-12-08
+
+- Chromium: 161.0.8208.2 (was 161.0.8202.1)
+- V8: 16.1.85 (was 16.1.68)
+- API changes since v0.161.2: 0 incompatible, 4 compatible
+
+By package, as removed, changed and added names:
+
+  audits                      0 removed    0 changed    4 added
+
+## v0.161.2 - 2026-12-05
+
+- Chromium: 161.0.8202.1 (was 161.0.8200.0)
+- V8: 16.1.68 (was 16.1.36)
+- API changes since v0.161.1: 0 incompatible, 9 compatible
+
+By package, as removed, changed and added names:
+
+  audits                      0 removed    0 changed    9 added
+
+## v0.161.1 - 2026-12-04
+
+- Chromium: 161.0.8200.0 (was 161.0.8197.1)
+- V8: 16.1.36 (was 16.1.12)
+- API changes since v0.161.0: 1 incompatible, 0 compatible
+
+By package, as removed, changed and added names:
+
+  network                     1 removed    0 changed    0 added
+
+## v0.161.0 - 2026-12-03
+
+- Chromium: 161.0.8197.1 (was 160.0.8195.6)
+- V8: 16.1.12 (was 16.0.141)
+- API changes since v0.160.13: 0 incompatible, 1 compatible
+
+By package, as removed, changed and added names:
+
+  emulation                   0 removed    0 changed    1 added
+
+## v0.160.13 - 2026-12-01
+
+- Chromium: 160.0.8195.6 (was 160.0.8187.1)
+- V8: 16.0.141 (was 16.0.133)
+- API changes since v0.160.12: 0 incompatible, 12 compatible
+
+By package, as removed, changed and added names:
+
+  cdproto                     0 removed    0 changed    3 added
+  target                      0 removed    0 changed    3 added
+  tracing                     0 removed    0 changed    6 added
+
 ## v0.160.12 - 2026-11-27
 
 - Chromium: 160.0.8187.1 (was 160.0.8185.1)
