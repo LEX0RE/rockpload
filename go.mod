@@ -8,7 +8,7 @@ require (
 	github.com/dank/rlapi v0.1.31
 	github.com/emersion/go-autostart v0.0.0-20250403115856-34830d6457d2
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/gobwas/ws v1.6.0
+	github.com/gobwas/ws v1.6.1
 	github.com/gofrs/flock v0.13.2
 	github.com/inconshreveable/go-update v0.0.0-20160112193335-8152e7eb6ccf
 	github.com/mitchellh/go-ps v1.0.0
