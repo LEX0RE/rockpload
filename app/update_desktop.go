@@ -4,8 +4,11 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log/slog"
 	"net/http"
 
 	"github.com/LEX0RE/rockpload/app/tools/logger"
@@ -34,5 +37,11 @@ func (u *Updater) ApplyUpdate(onProgress UpdateProgress) error {
 		return fmt.Errorf("invalid checksum")
 	}
 
-	return update.Apply(bytes.NewReader(data), update.Options{})
+	err = update.Apply(bytes.NewReader(data), update.Options{})
+	if errors.Is(err, fs.ErrPermission) {
+		logger.Rlogger.Info("No write access to the install folder, retrying the update with elevated permissions", slog.Any("err", err))
+		return applyUpdateElevated(data, err)
+	}
+
+	return err
 }
