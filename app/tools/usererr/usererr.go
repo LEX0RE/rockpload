@@ -58,6 +58,8 @@ const (
 	CodeAutoStart            Code = "autostart"
 	CodeRLWatcher            Code = "rl.watcher"
 	CodeAppLock              Code = "app.lock"
+	CodeUpdatePermission     Code = "update.permission"
+	CodeUpdateChecksum       Code = "update.checksum"
 	CodeNoAccountLoggedIn    Code = "account.none_logged_in"
 	CodeNoAccountSelected    Code = "account.none_selected"
 	CodeMatchHistoryNotFresh Code = "match_history.not_fetched"
@@ -184,7 +186,7 @@ func Explain(err error) *Error {
 
 func (e *Error) keepsOwnMessage() bool {
 	switch e.Code {
-	case CodeStorageRejected, CodeReplayUnavailable, CodeLoginBrowserMissing, CodeBrowserOpen, CodeSettingsUnreadable:
+	case CodeStorageRejected, CodeReplayUnavailable, CodeLoginBrowserMissing, CodeBrowserOpen, CodeSettingsUnreadable, CodeUpdatePermission:
 		return true
 	}
 

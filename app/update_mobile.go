@@ -10,7 +10,7 @@ import (
 	"github.com/LEX0RE/rockpload/app/tools/logger"
 )
 
-func (u *Updater) ApplyUpdate(onProgress UpdateProgress) error {
+func (u *Updater) ApplyUpdate(onProgress UpdateProgress, allowInvalidChecksum bool) error {
 	logger.FuncDebug()
 
 	apkURL, err := url.Parse(u.UpdateInfo.URL)
