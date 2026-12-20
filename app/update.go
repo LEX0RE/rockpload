@@ -108,6 +108,7 @@ func formatVersion(v string) string {
 type githubAsset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
+	Digest             string `json:"digest"`
 }
 
 type githubRelease struct {
@@ -158,9 +159,10 @@ func checkGitHubUpdate(currentVersion string) (*UpdateInfo, bool, error) {
 	for _, asset := range release.Assets {
 		if strings.HasSuffix(asset.Name, assetSuffix) {
 			return &UpdateInfo{
-				Version: strings.TrimPrefix(release.TagName, "v"),
-				URL:     asset.BrowserDownloadURL,
-				Source:  UpdateSourceGitHub,
+				Version:  strings.TrimPrefix(release.TagName, "v"),
+				URL:      asset.BrowserDownloadURL,
+				Checksum: checksumFromDigest(asset.Digest),
+				Source:   UpdateSourceGitHub,
 			}, true, nil
 		}
 	}
@@ -195,6 +197,20 @@ func checkWebsiteUpdate(currentVersion string) (*UpdateInfo, bool, error) {
 	info.Source = UpdateSourceWebsite
 
 	return &info, true, nil
+}
+
+// checksumFromDigest reads the "sha256:<hex>" digest GitHub publishes for each release asset.
+// An absent or unknown digest gives no checksum, so a change on GitHub's side can't block updates.
+func checksumFromDigest(digest string) string {
+	logger.FuncDebug()
+
+	checksum, ok := strings.CutPrefix(digest, "sha256:")
+	if !ok {
+		logger.Rlogger.Warn("No usable checksum for the GitHub update, it will not be verified", slog.String("digest", digest))
+		return ""
+	}
+
+	return strings.ToLower(checksum)
 }
 
 func verifyChecksum(data []byte, expected string) bool {

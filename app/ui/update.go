@@ -1,15 +1,18 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/LEX0RE/rockpload/app/tools/logger"
+	"github.com/LEX0RE/rockpload/app/tools/usererr"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
@@ -17,7 +20,7 @@ import (
 
 const updateProgressRefreshInterval = 100 * time.Millisecond
 
-type UpdateApplier func(onProgress func(downloaded int64, total int64)) error
+type UpdateApplier func(onProgress func(downloaded int64, total int64), allowInvalidChecksum bool) error
 
 type UpdatePopup struct {
 	*Popup
@@ -33,6 +36,7 @@ type UpdatePopup struct {
 	progressInfinite *widget.ProgressBarInfinite
 	buttons          *fyne.Container
 	btnUpdate        *widget.Button
+	btnUnverified    *widget.Button
 }
 
 func NewUpdatePopup(p *Popup, newVersion string, source string, apply UpdateApplier, onApplied func(), onLater func()) *UpdatePopup {
@@ -75,7 +79,15 @@ func NewUpdatePopup(p *Popup, newVersion string, source string, apply UpdateAppl
 	up.btnUpdate = widget.NewButtonWithIcon("Update now", theme.ConfirmIcon(), up.startUpdate)
 	up.btnUpdate.Importance = widget.HighImportance
 
-	up.buttons = container.NewCenter(container.NewHBox(btnLater, up.btnUpdate))
+	// Only shown after a failed checksum, see showFailure
+	up.btnUnverified = widget.NewButton("Install anyway...", up.confirmUnverified)
+	up.btnUnverified.Importance = widget.LowImportance
+	up.btnUnverified.Hide()
+
+	up.buttons = container.NewVBox(
+		container.NewCenter(container.NewHBox(btnLater, up.btnUpdate)),
+		container.NewCenter(up.btnUnverified),
+	)
 
 	content := container.NewVBox(
 		description,
@@ -105,6 +117,51 @@ func (up *UpdatePopup) later() {
 func (up *UpdatePopup) startUpdate() {
 	logger.FuncDebug()
 
+	up.runUpdate(false)
+}
+
+func (up *UpdatePopup) confirmUnverified() {
+	logger.FuncDebug()
+
+	warning := widget.NewLabel("This file does NOT match the one that was published.")
+	warning.Importance = widget.DangerImportance
+	warning.TextStyle = fyne.TextStyle{Bold: true}
+	warning.Wrapping = fyne.TextWrapWord
+
+	details := widget.NewLabel("It may be damaged, and Rockpload may not start anymore. It may also have been modified by someone else, " +
+		"and could harm your computer or steal your accounts.\n\n" +
+		"The safe choice is to cancel and try again later. If you continue, you do it at your own risk.")
+	details.Wrapping = fyne.TextWrapWord
+
+	var confirm *dialog.CustomDialog
+
+	btnCancel := widget.NewButton("Cancel", func() { confirm.Hide() })
+	btnCancel.Importance = widget.HighImportance
+
+	btnInstall := widget.NewButton("Install unverified file", func() {
+		confirm.Hide()
+		up.runUpdate(true)
+	})
+	btnInstall.Importance = widget.DangerImportance
+	btnInstall.Disable()
+
+	accept := widget.NewCheck("I understand the risk", func(checked bool) {
+		if checked {
+			btnInstall.Enable()
+		} else {
+			btnInstall.Disable()
+		}
+	})
+
+	confirm = dialog.NewCustomWithoutButtons("Install an unverified update?", container.NewVBox(warning, details, accept), up.parentWindow)
+	confirm.SetButtons([]fyne.CanvasObject{btnCancel, btnInstall})
+	confirm.Resize(fyne.NewSize(500, 320))
+	confirm.Show()
+}
+
+func (up *UpdatePopup) runUpdate(allowInvalidChecksum bool) {
+	logger.FuncDebug()
+
 	if up.busy {
 		return
 	}
@@ -115,7 +172,7 @@ func (up *UpdatePopup) startUpdate() {
 	up.showProgress(-1, -1)
 
 	go func() {
-		err := up.safeApply()
+		err := up.safeApply(allowInvalidChecksum)
 
 		fyne.Do(func() {
 			if err != nil {
@@ -131,7 +188,7 @@ func (up *UpdatePopup) startUpdate() {
 	}()
 }
 
-func (up *UpdatePopup) safeApply() (err error) {
+func (up *UpdatePopup) safeApply(allowInvalidChecksum bool) (err error) {
 	logger.FuncDebug()
 
 	defer func() {
@@ -140,7 +197,7 @@ func (up *UpdatePopup) safeApply() (err error) {
 		}
 	}()
 
-	return up.apply(up.throttledProgress())
+	return up.apply(up.throttledProgress(), allowInvalidChecksum)
 }
 
 func (up *UpdatePopup) throttledProgress() func(downloaded int64, total int64) {
@@ -186,11 +243,28 @@ func (up *UpdatePopup) showFailure(err error) {
 
 	up.busy = false
 	up.hideProgress()
-	up.setStatus("Update failed: "+err.Error(), widget.DangerImportance)
+	up.setStatus("Update failed: "+failureText(err), widget.DangerImportance)
 
 	up.btnUpdate.SetText("Retry")
 	up.btnUpdate.SetIcon(theme.ViewRefreshIcon())
+
+	if usererr.Is(err, usererr.CodeUpdateChecksum) {
+		up.btnUnverified.Show()
+	} else {
+		up.btnUnverified.Hide()
+	}
+
 	up.buttons.Show()
+}
+
+func failureText(err error) string {
+	logger.FuncDebug()
+
+	if explained, ok := errors.AsType[*usererr.Error](err); ok {
+		return explained.Message + " " + explained.Fix
+	}
+
+	return err.Error()
 }
 
 func (up *UpdatePopup) setStatus(text string, importance widget.Importance) {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,8 @@ type shellExecuteInfo struct {
 // replace itself, then waits for it to finish.
 func applyUpdateElevated(data []byte, cause error) error {
 	logger.FuncDebug()
+
+	logger.Rlogger.Info("No write access to the install folder, retrying the update with elevated permissions", slog.Any("err", cause))
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -95,6 +98,8 @@ func applyUpdateElevated(data []byte, cause error) error {
 }
 
 func runElevated(file string, params string) (uint32, error) {
+	logger.FuncDebug()
+
 	verbPtr, err := windows.UTF16PtrFromString("runas")
 	if err != nil {
 		return 0, err

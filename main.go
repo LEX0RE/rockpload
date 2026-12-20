@@ -25,6 +25,7 @@ func init() {
 }
 
 func main() {
+	// Always first: the update helper runs while Rockpload is still open, so it must not touch its logs or lock file
 	if handled, code := app.RunUpdateHelper(os.Args); handled {
 		os.Exit(code)
 	}
