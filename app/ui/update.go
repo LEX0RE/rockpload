@@ -18,7 +18,12 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-const updateProgressRefreshInterval = 100 * time.Millisecond
+const (
+	updateProgressRefreshInterval = 100 * time.Millisecond
+	unverifiedInstallDelay        = 3
+)
+
+var countdownTick = time.Second
 
 type UpdateApplier func(onProgress func(downloaded int64, total int64), allowInvalidChecksum bool) error
 
@@ -31,12 +36,19 @@ type UpdatePopup struct {
 
 	busy bool
 
+	description      *widget.Label
 	status           *widget.Label
 	progress         *widget.ProgressBar
 	progressInfinite *widget.ProgressBarInfinite
 	buttons          *fyne.Container
 	btnUpdate        *widget.Button
-	btnUnverified    *widget.Button
+
+	// Only available after a failed checksum, see showFailure
+	checksumError  *widget.RichText
+	detailsWord    *hoverWord
+	details        *fyne.Container
+	detailsText    *widget.Label
+	unverifiedLink *widget.Hyperlink
 }
 
 func NewUpdatePopup(p *Popup, newVersion string, source string, apply UpdateApplier, onApplied func(), onLater func()) *UpdatePopup {
@@ -60,8 +72,8 @@ func NewUpdatePopup(p *Popup, newVersion string, source string, apply UpdateAppl
 		}
 	}
 
-	description := widget.NewLabel("A new update" + versionInfo + " is ready to be installed" + sourceInfo)
-	description.Wrapping = fyne.TextWrapWord
+	up.description = widget.NewLabel("A new update" + versionInfo + " is ready to be installed" + sourceInfo)
+	up.description.Wrapping = fyne.TextWrapWord
 
 	up.status = widget.NewLabel("")
 	up.status.Wrapping = fyne.TextWrapWord
@@ -79,19 +91,31 @@ func NewUpdatePopup(p *Popup, newVersion string, source string, apply UpdateAppl
 	up.btnUpdate = widget.NewButtonWithIcon("Update now", theme.ConfirmIcon(), up.startUpdate)
 	up.btnUpdate.Importance = widget.HighImportance
 
-	// Only shown after a failed checksum, see showFailure
-	up.btnUnverified = widget.NewButton("Install anyway...", up.confirmUnverified)
-	up.btnUnverified.Importance = widget.LowImportance
-	up.btnUnverified.Hide()
+	up.detailsText = widget.NewLabel("")
+	up.detailsText.Wrapping = fyne.TextWrapBreak
+	up.detailsText.TextStyle = fyne.TextStyle{Monospace: true}
+	up.detailsText.SizeName = theme.SizeNameCaptionText
+
+	up.unverifiedLink = newTextLink("Install anyway", up.confirmUnverified)
+
+	up.details = container.NewVBox(up.detailsText, container.NewCenter(up.unverifiedLink))
+	up.details.Hide()
+
+	up.detailsWord = newHoverWord("Details", up.toggleDetails)
+
+	up.checksumError = widget.NewRichText()
+	up.checksumError.Wrapping = fyne.TextWrapWord
+	up.checksumError.Hide()
 
 	up.buttons = container.NewVBox(
 		container.NewCenter(container.NewHBox(btnLater, up.btnUpdate)),
-		container.NewCenter(up.btnUnverified),
+		up.details,
 	)
 
 	content := container.NewVBox(
-		description,
+		up.description,
 		up.status,
+		up.checksumError,
 		container.NewStack(up.progress, up.progressInfinite),
 		layout.NewSpacer(),
 		up.buttons,
@@ -120,6 +144,43 @@ func (up *UpdatePopup) startUpdate() {
 	up.runUpdate(false)
 }
 
+func newTextLink(text string, onTapped func()) *widget.Hyperlink {
+	link := widget.NewHyperlink(text, nil)
+	link.SizeName = theme.SizeNameCaptionText
+	link.OnTapped = onTapped
+
+	return link
+}
+
+func (up *UpdatePopup) toggleDetails() {
+	logger.FuncDebug()
+
+	if up.details.Visible() {
+		up.details.Hide()
+	} else {
+		up.details.Show()
+	}
+}
+
+func (up *UpdatePopup) showChecksumError(err error) {
+	logger.FuncDebug()
+
+	up.details.Hide()
+
+	var explained *usererr.Error
+	if !errors.As(err, &explained) || explained.Code != usererr.CodeUpdateChecksum {
+		return
+	}
+
+	up.detailsText.SetText(usererr.Details(explained.Err))
+	up.detailsWord.MouseOut()
+	up.checksumError.Segments = errorTextWithWord(up.status.Text, up.detailsWord, up.description.Size().Width)
+	up.checksumError.Refresh()
+
+	up.status.Hide()
+	up.checksumError.Show()
+}
+
 func (up *UpdatePopup) confirmUnverified() {
 	logger.FuncDebug()
 
@@ -145,18 +206,55 @@ func (up *UpdatePopup) confirmUnverified() {
 	btnInstall.Importance = widget.DangerImportance
 	btnInstall.Disable()
 
+	stopCountdown := func() {}
+
 	accept := widget.NewCheck("I understand the risk", func(checked bool) {
+		stopCountdown()
+
 		if checked {
-			btnInstall.Enable()
-		} else {
-			btnInstall.Disable()
+			stopCountdown = enableAfterCountdown(btnInstall, unverifiedInstallDelay)
 		}
 	})
 
 	confirm = dialog.NewCustomWithoutButtons("Install an unverified update?", container.NewVBox(warning, details, accept), up.parentWindow)
 	confirm.SetButtons([]fyne.CanvasObject{btnCancel, btnInstall})
+	confirm.SetOnClosed(func() { stopCountdown() })
 	confirm.Resize(fyne.NewSize(500, 320))
 	confirm.Show()
+}
+
+// enableAfterCountdown enables the button after some seconds, shown in its text.
+// The returned function cancels it and disables the button again.
+func enableAfterCountdown(btn *widget.Button, seconds int) (stop func()) {
+	logger.FuncDebug()
+
+	text := btn.Text
+	stopped := false
+
+	var step func(remaining int)
+	step = func(remaining int) {
+		if stopped {
+			return
+		}
+
+		if remaining == 0 {
+			btn.SetText(text)
+			btn.Enable()
+			return
+		}
+
+		btn.SetText(fmt.Sprintf("%s (%d)", text, remaining))
+		time.AfterFunc(countdownTick, func() {
+			fyne.Do(func() { step(remaining - 1) })
+		})
+	}
+	step(seconds)
+
+	return func() {
+		stopped = true
+		btn.SetText(text)
+		btn.Disable()
+	}
 }
 
 func (up *UpdatePopup) runUpdate(allowInvalidChecksum bool) {
@@ -247,13 +345,7 @@ func (up *UpdatePopup) showFailure(err error) {
 
 	up.btnUpdate.SetText("Retry")
 	up.btnUpdate.SetIcon(theme.ViewRefreshIcon())
-
-	if usererr.Is(err, usererr.CodeUpdateChecksum) {
-		up.btnUnverified.Show()
-	} else {
-		up.btnUnverified.Hide()
-	}
-
+	up.showChecksumError(err)
 	up.buttons.Show()
 }
 
@@ -272,6 +364,7 @@ func (up *UpdatePopup) setStatus(text string, importance widget.Importance) {
 
 	logger.FuncDebug()
 
+	up.checksumError.Hide()
 	up.status.Importance = importance
 	up.status.SetText(text)
 	up.status.Show()
