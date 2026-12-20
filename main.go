@@ -25,6 +25,10 @@ func init() {
 }
 
 func main() {
+	if handled, code := app.RunUpdateHelper(os.Args); handled {
+		os.Exit(code)
+	}
+
 	fmt.Printf("Init Rockpload (GOOS: %s)", runtime.GOOS)
 	fApp := fyneApp.NewWithID("gg.lexore.rockpload")
 
