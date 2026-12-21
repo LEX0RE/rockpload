@@ -13,7 +13,9 @@ import (
 	"github.com/dank/rlapi"
 )
 
-func TestTryRotatingPsyNetConcurrent(t *testing.T) {
+func useTempVersionCache(t *testing.T) {
+	t.Helper()
+
 	previousPaths := constant.Paths
 	previousLogger := logger.Rlogger
 	constant.Paths = &constant.AppPaths{LastCachedGameVersion: filepath.Join(t.TempDir(), "last_game_version.json")}
@@ -22,6 +24,10 @@ func TestTryRotatingPsyNetConcurrent(t *testing.T) {
 		constant.Paths = previousPaths
 		logger.Rlogger = previousLogger
 	})
+}
+
+func TestTryRotatingPsyNetConcurrent(t *testing.T) {
+	useTempVersionCache(t)
 
 	failing := rlapi.NewPsyNet()
 	working := rlapi.NewPsyNet()

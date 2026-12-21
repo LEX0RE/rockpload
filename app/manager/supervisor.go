@@ -18,6 +18,10 @@ type RLVersionInfo struct {
 	BuildSecret string `json:"build_secret,omitempty"`
 }
 
+func (v RLVersionInfo) isComplete() bool {
+	return v.GameVersion != "" && v.FeatureSet != ""
+}
+
 type RLLogInfo struct {
 	VersionInfo  *RLVersionInfo
 	AccountFound *rocket_network.Account

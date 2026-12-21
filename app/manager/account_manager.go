@@ -2,16 +2,13 @@ package manager
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/LEX0RE/rockpload/app/config"
 	"github.com/LEX0RE/rockpload/app/constant"
@@ -27,13 +24,7 @@ const (
 	EVENT_UNUSED_ACCOUNT tools.EventType = "unused_account"
 	EVENT_ADD_ACCOUNT    tools.EventType = "add_account"
 	EVENT_DELETE_ACCOUNT tools.EventType = "delete_account"
-
-	gameVersionServiceURL = "https://lexore.ca/rocky/api/rockpload/game-version"
-
-	gameVersionServiceTimeout = 15 * time.Second
 )
-
-var gameVersionClient = &http.Client{Timeout: gameVersionServiceTimeout}
 
 type AccountError struct {
 	Account string
@@ -54,6 +45,8 @@ type AccountManager struct {
 	lastWorkingPsynet *rlapi.PsyNet
 	buildSecret       string
 
+	gameVersionSources []gameVersionSource
+
 	playlistMu sync.Mutex
 
 	EventManager *tools.EventManager
@@ -67,6 +60,8 @@ func NewAccountManager(appConfig *config.AppConfig) *AccountManager {
 		EventManager: tools.NewEventManager(),
 		psyNetList:   []*rlapi.PsyNet{},
 		buildSecret:  rlapi.NewPsyNet().GetBuildSecret(),
+
+		gameVersionSources: defaultGameVersionSources(),
 	}
 
 	var lastWorkingVersion RLVersionInfo
@@ -465,31 +460,30 @@ func (am *AccountManager) AddPsyNetVersion(rlVersionInfo RLVersionInfo) {
 	am.addPsyNetVersionLocked(rlVersionInfo)
 }
 
-func (am *AccountManager) addPsyNetVersionLocked(rlVersionInfo RLVersionInfo) {
+// addPsyNetVersionLocked returns the PsyNet using this version, or nil when the version is incomplete
+func (am *AccountManager) addPsyNetVersionLocked(rlVersionInfo RLVersionInfo) *rlapi.PsyNet {
 	logger.FuncDebug()
 
-	if rlVersionInfo.GameVersion == "" || rlVersionInfo.FeatureSet == "" {
-		return
+	if !rlVersionInfo.isComplete() {
+		return nil
 	}
 
 	if rlVersionInfo.BuildSecret == "" {
 		rlVersionInfo.BuildSecret = am.buildSecret
 	}
 
-	duplicate := false
 	for _, psyNet := range am.psyNetList {
 		if toRLVersionInfo(psyNet) == rlVersionInfo {
-			duplicate = true
-			break
+			return psyNet
 		}
 	}
 
-	if !duplicate {
-		newPsyNet := rlapi.NewPsyNet()
-		newPsyNet.SetVersion(rlVersionInfo.GameVersion, rlVersionInfo.FeatureSet)
-		newPsyNet.SetBuildSecret(rlVersionInfo.BuildSecret)
-		am.psyNetList = append(am.psyNetList, newPsyNet)
-	}
+	newPsyNet := rlapi.NewPsyNet()
+	newPsyNet.SetVersion(rlVersionInfo.GameVersion, rlVersionInfo.FeatureSet)
+	newPsyNet.SetBuildSecret(rlVersionInfo.BuildSecret)
+	am.psyNetList = append(am.psyNetList, newPsyNet)
+
+	return newPsyNet
 }
 
 func (am *AccountManager) setBuildSecret(buildSecret string) {
@@ -585,11 +579,13 @@ func tryRotatingPsyNet[T any](am *AccountManager, request func(*rlapi.PsyNet) (T
 	logger.FuncDebug()
 
 	attempts := am.psyNetCount()
+	tried := make(map[*rlapi.PsyNet]bool)
 	var result T
 	var err error
 
 	for range attempts {
 		currPsyNet := am.currentPsyNet()
+		tried[currPsyNet] = true
 
 		result, err = request(currPsyNet)
 		if err == nil {
@@ -609,16 +605,31 @@ func tryRotatingPsyNet[T any](am *AccountManager, request func(*rlapi.PsyNet) (T
 		am.rotatePsyNet(currPsyNet)
 	}
 
-	if remoteVersion, remoteErr := fetchRemoteGameVersion(); remoteErr == nil {
-		if remotePsyNet := am.addRemotePsyNet(remoteVersion); remotePsyNet != nil {
-			result, err = request(remotePsyNet)
-			if err == nil {
-				am.updateLastWorkingPsyNet(remotePsyNet)
-				return result, nil
-			}
+	for _, source := range am.gameVersionSources {
+		remoteVersion, remoteErr := source.fetch()
+		if remoteErr != nil {
+			logger.Rlogger.Warn("Failed to fetch fallback PsyNet version", slog.String("source", source.name), slog.Any("err", remoteErr))
+			continue
 		}
-	} else {
-		logger.Rlogger.Warn("Failed to fetch fallback PsyNet version from Rocky website", slog.Any("err", remoteErr))
+
+		remotePsyNet := am.addRemotePsyNet(remoteVersion)
+		if remotePsyNet == nil || tried[remotePsyNet] {
+			logger.Rlogger.Info("Fallback PsyNet version is not usable or was already tried", slog.String("source", source.name), slog.String("game_version", remoteVersion.GameVersion))
+			continue
+		}
+		tried[remotePsyNet] = true
+
+		logger.Rlogger.Info("Trying fallback PsyNet version", slog.String("source", source.name), slog.String("game_version", remoteVersion.GameVersion))
+
+		result, err = request(remotePsyNet)
+		if err == nil {
+			am.updateLastWorkingPsyNet(remotePsyNet)
+			return result, nil
+		}
+
+		if !isPsyNetVersionError(err) {
+			return result, err
+		}
 	}
 
 	logger.Rlogger.Info("Error with current PsyNet and no other PsyNet version found")
@@ -679,22 +690,14 @@ func (am *AccountManager) rotatePsyNet(failed *rlapi.PsyNet) {
 	am.psyNetList = append(am.psyNetList[1:], failed)
 }
 
+// addRemotePsyNet does not keep the fetched build secret for the other versions: it is only trusted once it worked
 func (am *AccountManager) addRemotePsyNet(remoteVersion RLVersionInfo) *rlapi.PsyNet {
 	logger.FuncDebug()
 
 	am.psyNetMu.Lock()
 	defer am.psyNetMu.Unlock()
 
-	am.setBuildSecretLocked(remoteVersion.BuildSecret)
-
-	countBefore := len(am.psyNetList)
-	am.addPsyNetVersionLocked(remoteVersion)
-
-	if len(am.psyNetList) > countBefore {
-		return am.psyNetList[len(am.psyNetList)-1]
-	}
-
-	return nil
+	return am.addPsyNetVersionLocked(remoteVersion)
 }
 
 func (am *AccountManager) updateLastWorkingPsyNet(psynet *rlapi.PsyNet) {
@@ -737,21 +740,4 @@ func toRLVersionInfo(psyNet *rlapi.PsyNet) RLVersionInfo {
 		FeatureSet:  featureSet,
 		BuildSecret: psyNet.GetBuildSecret(),
 	}
-}
-
-func fetchRemoteGameVersion() (RLVersionInfo, error) {
-	logger.FuncDebug()
-
-	resp, err := gameVersionClient.Get(gameVersionServiceURL)
-	if err != nil {
-		return RLVersionInfo{}, err
-	}
-	defer resp.Body.Close()
-
-	var info RLVersionInfo
-	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
-		return RLVersionInfo{}, err
-	}
-
-	return info, nil
 }
