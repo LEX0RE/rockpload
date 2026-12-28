@@ -20,6 +20,7 @@ import (
 	"github.com/chromedp/cdproto/backgroundservice"
 	"github.com/chromedp/cdproto/bluetoothemulation"
 	"github.com/chromedp/cdproto/browser"
+	"github.com/chromedp/cdproto/builtinai"
 	"github.com/chromedp/cdproto/cachestorage"
 	"github.com/chromedp/cdproto/cast"
 	"github.com/chromedp/cdproto/cdp"
@@ -172,6 +173,8 @@ const (
 	CommandBrowserSetGlobalPrivacyControl                            = browser.CommandSetGlobalPrivacyControl
 	EventBrowserDownloadWillBegin                                    = "Browser.downloadWillBegin"
 	EventBrowserDownloadProgress                                     = "Browser.downloadProgress"
+	CommandBuiltInAIEnable                                           = builtinai.CommandEnable
+	CommandBuiltInAIDisable                                          = builtinai.CommandDisable
 	CommandCSSAddRule                                                = css.CommandAddRule
 	CommandCSSCollectClassNames                                      = css.CommandCollectClassNames
 	CommandCSSCreateStyleSheet                                       = css.CommandCreateStyleSheet
@@ -242,6 +245,7 @@ const (
 	CommandDOMGetAttributes                                          = dom.CommandGetAttributes
 	CommandDOMGetBoxModel                                            = dom.CommandGetBoxModel
 	CommandDOMGetContentQuads                                        = dom.CommandGetContentQuads
+	CommandDOMGetVisibleContentQuads                                 = dom.CommandGetVisibleContentQuads
 	CommandDOMGetDocument                                            = dom.CommandGetDocument
 	CommandDOMGetNodesForSubtreeByStyle                              = dom.CommandGetNodesForSubtreeByStyle
 	CommandDOMGetNodeForLocation                                     = dom.CommandGetNodeForLocation
@@ -863,6 +867,7 @@ const (
 	EventStoragePrivateVerificationTokensUpdated                     = "Storage.privateVerificationTokensUpdated"
 	CommandSystemInfoGetInfo                                         = systeminfo.CommandGetInfo
 	CommandSystemInfoGetFeatureState                                 = systeminfo.CommandGetFeatureState
+	CommandSystemInfoGetSupportedScrollbarTypes                      = systeminfo.CommandGetSupportedScrollbarTypes
 	CommandSystemInfoGetProcessInfo                                  = systeminfo.CommandGetProcessInfo
 	CommandTargetActivateTarget                                      = target.CommandActivateTarget
 	CommandTargetLoadTarget                                          = target.CommandLoadTarget
@@ -1143,6 +1148,10 @@ func UnmarshalMessage(msg *Message, opts ...jsonv2.Options) (any, error) {
 		v = new(browser.EventDownloadWillBegin)
 	case EventBrowserDownloadProgress:
 		v = new(browser.EventDownloadProgress)
+	case CommandBuiltInAIEnable:
+		return emptyVal, nil
+	case CommandBuiltInAIDisable:
+		return emptyVal, nil
 	case CommandCSSAddRule:
 		v = new(css.AddRuleResult)
 	case CommandCSSCollectClassNames:
@@ -1283,6 +1292,8 @@ func UnmarshalMessage(msg *Message, opts ...jsonv2.Options) (any, error) {
 		v = new(dom.GetBoxModelResult)
 	case CommandDOMGetContentQuads:
 		v = new(dom.GetContentQuadsResult)
+	case CommandDOMGetVisibleContentQuads:
+		v = new(dom.GetVisibleContentQuadsResult)
 	case CommandDOMGetDocument:
 		v = new(dom.GetDocumentResult)
 	case CommandDOMGetNodesForSubtreeByStyle:
@@ -2525,6 +2536,8 @@ func UnmarshalMessage(msg *Message, opts ...jsonv2.Options) (any, error) {
 		v = new(systeminfo.GetInfoResult)
 	case CommandSystemInfoGetFeatureState:
 		v = new(systeminfo.GetFeatureStateResult)
+	case CommandSystemInfoGetSupportedScrollbarTypes:
+		v = new(systeminfo.GetSupportedScrollbarTypesResult)
 	case CommandSystemInfoGetProcessInfo:
 		v = new(systeminfo.GetProcessInfoResult)
 	case CommandTargetActivateTarget:

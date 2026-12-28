@@ -633,7 +633,7 @@ type Cookie struct {
 	Value              string              `json:"value"`                           // Cookie value.
 	Domain             string              `json:"domain"`                          // Cookie domain.
 	Path               string              `json:"path"`                            // Cookie path.
-	Expires            float64             `json:"expires"`                         // Cookie expiration date as the number of seconds since the UNIX epoch. The value is set to -1 if the expiry date is not set. The value can be null for values that cannot be represented in JSON (±Inf).
+	Expires            float64             `json:"expires"`                         // Cookie expiration date as the number of seconds since the UNIX epoch. The value is set to -1 if the expiry date is not set. The value is set to 0 for cookies with the earliest representable expiration time (e.g. Max-Age <= 0).
 	Size               int64               `json:"size"`                            // Cookie size.
 	HTTPOnly           bool                `json:"httpOnly"`                        // True if cookie is http-only.
 	Secure             bool                `json:"secure"`                          // True if cookie is secure.
@@ -1305,6 +1305,9 @@ const (
 	DeviceBoundSessionFetchResultAttestationSigningError                           DeviceBoundSessionFetchResult = "AttestationSigningError"
 	DeviceBoundSessionFetchResultFederatedRegistrationRedirected                   DeviceBoundSessionFetchResult = "FederatedRegistrationRedirected"
 	DeviceBoundSessionFetchResultCrossSiteRefreshSessionConfig                     DeviceBoundSessionFetchResult = "CrossSiteRefreshSessionConfig"
+	DeviceBoundSessionFetchResultPreProvisionedKeyInUse                            DeviceBoundSessionFetchResult = "PreProvisionedKeyInUse"
+	DeviceBoundSessionFetchResultPreProvisionedKeyDeletedDuringRegistration        DeviceBoundSessionFetchResult = "PreProvisionedKeyDeletedDuringRegistration"
+	DeviceBoundSessionFetchResultCrossSiteRegistrationSessionConfig                DeviceBoundSessionFetchResult = "CrossSiteRegistrationSessionConfig"
 )
 
 // DeviceBoundSessionFailedRequest details about a failed device bound
@@ -1371,8 +1374,9 @@ type LoadNetworkResourcePageResult struct {
 //
 // See: https://chromedevtools.github.io/devtools-protocol/tot/Network#type-LoadNetworkResourceOptions
 type LoadNetworkResourceOptions struct {
-	DisableCache       bool `json:"disableCache"`
-	IncludeCredentials bool `json:"includeCredentials"`
+	DisableCache       bool         `json:"disableCache"`
+	IncludeCredentials bool         `json:"includeCredentials"`
+	LoaderID           cdp.LoaderID `json:"loaderId,omitempty,omitzero"` // Loader id of the document to get the resource for. If specified, the command fails unless that document is still the current document of the frame. If omitted, the resource is fetched on behalf of whichever document is current in the frame. Ignored for worker targets.
 }
 
 // RequestReferrerPolicy the referrer policy of the request, as defined in
