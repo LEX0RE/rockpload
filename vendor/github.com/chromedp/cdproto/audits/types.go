@@ -591,6 +591,7 @@ const (
 	GenericIssueErrorTypeResponseWasBlockedByORB                                    GenericIssueErrorType = "ResponseWasBlockedByORB"
 	GenericIssueErrorTypeNavigationEntryMarkedSkippable                             GenericIssueErrorType = "NavigationEntryMarkedSkippable"
 	GenericIssueErrorTypeBackUINavigationWouldSkipAd                                GenericIssueErrorType = "BackUINavigationWouldSkipAd"
+	GenericIssueErrorTypeAdScriptMainFrameNavigationWithoutUserGesture              GenericIssueErrorType = "AdScriptMainFrameNavigationWithoutUserGesture"
 	GenericIssueErrorTypeAutofillAndManualTextPolicyControlledFeaturesInfo          GenericIssueErrorType = "AutofillAndManualTextPolicyControlledFeaturesInfo"
 	GenericIssueErrorTypeAutofillPolicyControlledFeatureInfo                        GenericIssueErrorType = "AutofillPolicyControlledFeatureInfo"
 	GenericIssueErrorTypeManualTextPolicyControlledFeatureInfo                      GenericIssueErrorType = "ManualTextPolicyControlledFeatureInfo"
@@ -600,6 +601,7 @@ const (
 	GenericIssueErrorTypeFormModelContextRequiredParameterMissingName               GenericIssueErrorType = "FormModelContextRequiredParameterMissingName"
 	GenericIssueErrorTypeFormModelContextParameterMissingName                       GenericIssueErrorType = "FormModelContextParameterMissingName"
 	GenericIssueErrorTypeGeolocationPromptWithoutUserGesture                        GenericIssueErrorType = "GeolocationPromptWithoutUserGesture"
+	GenericIssueErrorTypeInterestForOnPopoverInvoker                                GenericIssueErrorType = "InterestForOnPopoverInvoker"
 )
 
 // GenericIssueDetails depending on the concrete errorType, different
@@ -612,6 +614,7 @@ type GenericIssueDetails struct {
 	ViolatingNodeID        cdp.BackendNodeID     `json:"violatingNodeId,omitempty,omitzero"`
 	ViolatingNodeAttribute string                `json:"violatingNodeAttribute,omitempty,omitzero"`
 	Request                *AffectedRequest      `json:"request,omitempty,omitzero"`
+	SourceCodeLocation     *SourceCodeLocation   `json:"sourceCodeLocation,omitempty,omitzero"`
 }
 
 // DeprecationIssueDetails this issue tracks information needed to print a
@@ -984,33 +987,6 @@ type PropertyRuleIssueDetails struct {
 	PropertyValue           string                  `json:"propertyValue,omitempty,omitzero"` // The value of the property rule property that failed to parse
 }
 
-// UserReidentificationIssueType [no description].
-//
-// See: https://chromedevtools.github.io/devtools-protocol/tot/Audits#type-UserReidentificationIssueType
-type UserReidentificationIssueType string
-
-// String returns the UserReidentificationIssueType as string value.
-func (t UserReidentificationIssueType) String() string {
-	return string(t)
-}
-
-// UserReidentificationIssueType values.
-const (
-	UserReidentificationIssueTypeBlockedFrameNavigation UserReidentificationIssueType = "BlockedFrameNavigation"
-	UserReidentificationIssueTypeBlockedSubresource     UserReidentificationIssueType = "BlockedSubresource"
-	UserReidentificationIssueTypeNoisedCanvasReadback   UserReidentificationIssueType = "NoisedCanvasReadback"
-)
-
-// UserReidentificationIssueDetails this issue warns about uses of APIs that
-// may be considered misuse to re-identify users.
-//
-// See: https://chromedevtools.github.io/devtools-protocol/tot/Audits#type-UserReidentificationIssueDetails
-type UserReidentificationIssueDetails struct {
-	Type               UserReidentificationIssueType `json:"type"`
-	Request            *AffectedRequest              `json:"request,omitempty,omitzero"`            // Applies to BlockedFrameNavigation and BlockedSubresource issue types.
-	SourceCodeLocation *SourceCodeLocation           `json:"sourceCodeLocation,omitempty,omitzero"` // Applies to NoisedCanvasReadback issue type.
-}
-
 // PermissionElementIssueType [no description].
 //
 // See: https://chromedevtools.github.io/devtools-protocol/tot/Audits#type-PermissionElementIssueType
@@ -1095,6 +1071,31 @@ type WebInstallIssueDetails struct {
 	Reason      WebInstallIssueReason `json:"reason"`
 }
 
+// HapticsIssueReason why a Web Haptics request was rejected.
+//
+// See: https://chromedevtools.github.io/devtools-protocol/tot/Audits#type-HapticsIssueReason
+type HapticsIssueReason string
+
+// String returns the HapticsIssueReason as string value.
+func (t HapticsIssueReason) String() string {
+	return string(t)
+}
+
+// HapticsIssueReason values.
+const (
+	HapticsIssueReasonPermissionsPolicyBlocked HapticsIssueReason = "PermissionsPolicyBlocked"
+	HapticsIssueReasonUserActivationRequired   HapticsIssueReason = "UserActivationRequired"
+)
+
+// HapticsIssueDetails reports why a web Haptics request was rejected.
+//
+// See: https://chromedevtools.github.io/devtools-protocol/tot/Audits#type-HapticsIssueDetails
+type HapticsIssueDetails struct {
+	Reason             HapticsIssueReason  `json:"reason"`
+	Frame              *AffectedFrame      `json:"frame"`
+	SourceCodeLocation *SourceCodeLocation `json:"sourceCodeLocation,omitempty,omitzero"` // Supplied for renderer-side rejections.
+}
+
 // SelectivePermissionsInterventionIssueDetails the issue warns about blocked
 // calls to privacy sensitive APIs via the Selective Permissions Intervention.
 //
@@ -1156,6 +1157,67 @@ type WebMCPToolRejectionIssueDetails struct {
 	FrameID   cdp.FrameID               `json:"frameId"`   // The frame that declared the rejected tools.
 }
 
+// BuiltInAIAPI identifies which Built-in AI API reported a BuiltInAIIssue.
+//
+// See: https://chromedevtools.github.io/devtools-protocol/tot/Audits#type-BuiltInAIApi
+type BuiltInAIAPI string
+
+// String returns the BuiltInAIAPI as string value.
+func (t BuiltInAIAPI) String() string {
+	return string(t)
+}
+
+// BuiltInAIAPI values.
+const (
+	BuiltInAIAPITranslator       BuiltInAIAPI = "Translator"
+	BuiltInAIAPILanguageDetector BuiltInAIAPI = "LanguageDetector"
+	BuiltInAIAPILanguageModel    BuiltInAIAPI = "LanguageModel"
+	BuiltInAIAPISummarizer       BuiltInAIAPI = "Summarizer"
+	BuiltInAIAPIWriter           BuiltInAIAPI = "Writer"
+	BuiltInAIAPIRewriter         BuiltInAIAPI = "Rewriter"
+	BuiltInAIAPIProofreader      BuiltInAIAPI = "Proofreader"
+)
+
+// BuiltInAIIssueReason represents the reason a Built-in AI API operation
+// failed.
+//
+// See: https://chromedevtools.github.io/devtools-protocol/tot/Audits#type-BuiltInAIIssueReason
+type BuiltInAIIssueReason string
+
+// String returns the BuiltInAIIssueReason as string value.
+func (t BuiltInAIIssueReason) String() string {
+	return string(t)
+}
+
+// BuiltInAIIssueReason values.
+const (
+	BuiltInAIIssueReasonUnsupportedLanguage       BuiltInAIIssueReason = "UnsupportedLanguage"
+	BuiltInAIIssueReasonUnsupportedDevice         BuiltInAIIssueReason = "UnsupportedDevice"
+	BuiltInAIIssueReasonDisallowedByPolicy        BuiltInAIIssueReason = "DisallowedByPolicy"
+	BuiltInAIIssueReasonInvalidStoragePartition   BuiltInAIIssueReason = "InvalidStoragePartition"
+	BuiltInAIIssueReasonOffline                   BuiltInAIIssueReason = "Offline"
+	BuiltInAIIssueReasonDataSaverEnabled          BuiltInAIIssueReason = "DataSaverEnabled"
+	BuiltInAIIssueReasonMeteredConnectionBlocked  BuiltInAIIssueReason = "MeteredConnectionBlocked"
+	BuiltInAIIssueReasonDownloadFailed            BuiltInAIIssueReason = "DownloadFailed"
+	BuiltInAIIssueReasonInsufficientDiskSpace     BuiltInAIIssueReason = "InsufficientDiskSpace"
+	BuiltInAIIssueReasonLanguagePackLimitExceeded BuiltInAIIssueReason = "LanguagePackLimitExceeded"
+	BuiltInAIIssueReasonServiceLimitExceeded      BuiltInAIIssueReason = "ServiceLimitExceeded"
+	BuiltInAIIssueReasonInitializationFailed      BuiltInAIIssueReason = "InitializationFailed"
+	BuiltInAIIssueReasonDisabledByUserSetting     BuiltInAIIssueReason = "DisabledByUserSetting"
+	BuiltInAIIssueReasonModelNotAvailable         BuiltInAIIssueReason = "ModelNotAvailable"
+)
+
+// BuiltInAIIssueDetails this issue reports a failure from a Built-in AI API.
+//
+// See: https://chromedevtools.github.io/devtools-protocol/tot/Audits#type-BuiltInAIIssueDetails
+type BuiltInAIIssueDetails struct {
+	API                BuiltInAIAPI         `json:"api"`                                   // The Built-in AI API that reported this issue.
+	Reason             BuiltInAIIssueReason `json:"reason"`                                // Specific failure category for the Built-in AI operation.
+	SourceLanguage     string               `json:"sourceLanguage,omitempty,omitzero"`     // The requested BCP 47 source language tag. Omitted for APIs without language pairs or when empty.
+	TargetLanguage     string               `json:"targetLanguage,omitempty,omitzero"`     // The requested BCP 47 target language tag. Omitted for APIs without language pairs or when empty.
+	SourceCodeLocation *SourceCodeLocation  `json:"sourceCodeLocation,omitempty,omitzero"` // The JavaScript source location where the Built-in AI call originated. Omitted when the call stack location is unavailable or incomplete (no valid 1-based line and column).
+}
+
 // InspectorIssueCode a unique identifier for the type of issue. Each type
 // may use one of the optional fields in InspectorIssueDetails to convey more
 // specific information about the kind of issue.
@@ -1194,7 +1256,6 @@ const (
 	InspectorIssueCodeSRIMessageSignatureIssue                     InspectorIssueCode = "SRIMessageSignatureIssue"
 	InspectorIssueCodeUnencodedDigestIssue                         InspectorIssueCode = "UnencodedDigestIssue"
 	InspectorIssueCodeConnectionAllowlistIssue                     InspectorIssueCode = "ConnectionAllowlistIssue"
-	InspectorIssueCodeUserReidentificationIssue                    InspectorIssueCode = "UserReidentificationIssue"
 	InspectorIssueCodePermissionElementIssue                       InspectorIssueCode = "PermissionElementIssue"
 	InspectorIssueCodePerformanceIssue                             InspectorIssueCode = "PerformanceIssue"
 	InspectorIssueCodeSelectivePermissionsInterventionIssue        InspectorIssueCode = "SelectivePermissionsInterventionIssue"
@@ -1203,6 +1264,8 @@ const (
 	InspectorIssueCodeWebInstallIssue                              InspectorIssueCode = "WebInstallIssue"
 	InspectorIssueCodeViewportFitCoverMissingSafeAreaInsetTopIssue InspectorIssueCode = "ViewportFitCoverMissingSafeAreaInsetTopIssue"
 	InspectorIssueCodeWebMCPToolRejectionIssue                     InspectorIssueCode = "WebMCPToolRejectionIssue"
+	InspectorIssueCodeBuiltInAIIssue                               InspectorIssueCode = "BuiltInAIIssue"
+	InspectorIssueCodeHapticsIssue                                 InspectorIssueCode = "HapticsIssue"
 )
 
 // InspectorIssueDetails this struct holds a list of optional fields with
@@ -1234,7 +1297,6 @@ type InspectorIssueDetails struct {
 	SriMessageSignatureIssueDetails                     *SRIMessageSignatureIssueDetails                     `json:"sriMessageSignatureIssueDetails,omitempty,omitzero"`
 	UnencodedDigestIssueDetails                         *UnencodedDigestIssueDetails                         `json:"unencodedDigestIssueDetails,omitempty,omitzero"`
 	ConnectionAllowlistIssueDetails                     *ConnectionAllowlistIssueDetails                     `json:"connectionAllowlistIssueDetails,omitempty,omitzero"`
-	UserReidentificationIssueDetails                    *UserReidentificationIssueDetails                    `json:"userReidentificationIssueDetails,omitempty,omitzero"`
 	PermissionElementIssueDetails                       *PermissionElementIssueDetails                       `json:"permissionElementIssueDetails,omitempty,omitzero"`
 	PerformanceIssueDetails                             *PerformanceIssueDetails                             `json:"performanceIssueDetails,omitempty,omitzero"`
 	SelectivePermissionsInterventionIssueDetails        *SelectivePermissionsInterventionIssueDetails        `json:"selectivePermissionsInterventionIssueDetails,omitempty,omitzero"`
@@ -1243,6 +1305,8 @@ type InspectorIssueDetails struct {
 	WebInstallIssueDetails                              *WebInstallIssueDetails                              `json:"webInstallIssueDetails,omitempty,omitzero"`
 	ViewportFitCoverMissingSafeAreaInsetTopIssueDetails *ViewportFitCoverMissingSafeAreaInsetTopIssueDetails `json:"viewportFitCoverMissingSafeAreaInsetTopIssueDetails,omitempty,omitzero"`
 	WebMCPToolRejectionIssueDetails                     *WebMCPToolRejectionIssueDetails                     `json:"webMCPToolRejectionIssueDetails,omitempty,omitzero"`
+	BuiltInAIIssueDetails                               *BuiltInAIIssueDetails                               `json:"builtInAIIssueDetails,omitempty,omitzero"`
+	HapticsIssueDetails                                 *HapticsIssueDetails                                 `json:"hapticsIssueDetails,omitempty,omitzero"`
 }
 
 // IssueID a unique id for a DevTools inspector issue. Allows other entities
